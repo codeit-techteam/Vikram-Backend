@@ -63,6 +63,11 @@ export class BulkService {
   ) {}
 
   async getFormConfig(): Promise<BulkFormConfigDto> {
+    const cached = await this.cache.get<BulkFormConfigDto>(
+      CACHE_KEYS.BULK_FORM_CONFIG,
+    );
+    if (cached) return cached;
+
     const categories = await this.prisma.category.findMany({
       where: {
         deletedAt: null,
@@ -98,7 +103,7 @@ export class BulkService {
       });
     }
 
-    return {
+    const result: BulkFormConfigDto = {
       deliveryRequirements: deliveryRequirementOptions(),
       preferredContacts: preferredContactOptions(),
       units: [...BULK_COMMON_UNITS],
@@ -106,6 +111,13 @@ export class BulkService {
       brickGrades: bricks.grades,
       categories: mapped,
     };
+
+    await this.cache.set(
+      CACHE_KEYS.BULK_FORM_CONFIG,
+      result,
+      CACHE_TTL.BULK_FORM_CONFIG,
+    );
+    return result;
   }
 
   async createEnquiry(

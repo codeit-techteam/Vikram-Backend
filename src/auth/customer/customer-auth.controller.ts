@@ -5,6 +5,7 @@ import {
   HttpCode,
   HttpStatus,
   Post,
+  Req,
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
@@ -12,6 +13,7 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
+import type { Request } from 'express';
 import {
   SWAGGER_BEARER_AUTH,
   SWAGGER_TAGS,
@@ -46,7 +48,7 @@ export class CustomerAuthController {
   @ApiOperation({
     summary: 'Send OTP to customer mobile number',
     description:
-      'Step 1 of auth. Call this first. While OTP bypass is enabled, use 123456 then call login or verify-otp.',
+      'Step 1 of auth. When MSG91_ENABLED=true, OTP is issued and delivered by MSG91 using the approved Bajriwala template. Never returns the OTP in production.',
   })
   @ApiResponse({
     status: 200,
@@ -65,8 +67,11 @@ export class CustomerAuthController {
   })
   async sendOtp(
     @Body() dto: SendOtpDto,
+    @Req() req: Request,
   ): Promise<{ success: boolean; message: string; data: SendOtpResponseDto }> {
-    const data = await this.customerAuthService.sendOtp(dto.mobile);
+    const data = await this.customerAuthService.sendOtp(dto.mobile, {
+      ip: this.resolveClientIp(req),
+    });
     return {
       success: true,
       message: 'OTP sent successfully',
@@ -214,5 +219,16 @@ export class CustomerAuthController {
       message: 'Customer profile fetched successfully',
       data,
     };
+  }
+
+  private resolveClientIp(req: Request): string | null {
+    const forwarded = req.headers['x-forwarded-for'];
+    if (typeof forwarded === 'string' && forwarded.trim()) {
+      return forwarded.split(',')[0]?.trim() || null;
+    }
+    if (Array.isArray(forwarded) && forwarded[0]) {
+      return forwarded[0].split(',')[0]?.trim() || null;
+    }
+    return req.ip ?? req.socket?.remoteAddress ?? null;
   }
 }

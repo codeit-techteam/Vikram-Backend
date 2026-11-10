@@ -38,13 +38,24 @@ export class CustomerAuthService {
     private readonly notificationService: NotificationService,
   ) {}
 
-  async sendOtp(mobile: string): Promise<SendOtpResponseDto> {
+  async sendOtp(
+    mobile: string,
+    options?: { ip?: string | null },
+  ): Promise<SendOtpResponseDto> {
     const phone = normalizePhone(mobile);
-    const { expiresIn, otp } = await this.otpService.sendOtp(phone);
-    const response: SendOtpResponseDto = { expiresIn, mobile: phone };
+    const { expiresIn, resendAvailableIn, otp } = await this.otpService.sendOtp(
+      phone,
+      { ip: options?.ip },
+    );
 
-    // Expose OTP only outside production so Swagger can be tested end-to-end
-    if (process.env.NODE_ENV !== 'production') {
+    const response: SendOtpResponseDto = {
+      expiresIn,
+      resendAvailableIn,
+      mobile: this.maskMobile(phone),
+    };
+
+    // Never expose OTP when MSG91 is managing delivery. Local/non-prod only.
+    if (otp && process.env.MSG91_ENABLED !== 'true') {
       response.otp = otp;
     }
 
@@ -246,6 +257,12 @@ export class CustomerAuthService {
         },
       });
     }
+  }
+
+  private maskMobile(phone: string): string {
+    const digits = phone.replace(/\D/g, '');
+    const last4 = digits.slice(-4);
+    return `******${last4}`;
   }
 
   private mapCustomerMe(customer: {

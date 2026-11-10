@@ -111,6 +111,7 @@ export class CacheService {
     await this.del(CACHE_KEYS.CATEGORIES);
     await this.del(CACHE_KEYS.CATEGORIES_FEATURED);
     await this.del(CACHE_KEYS.CATEGORIES_TOP);
+    await this.del(CACHE_KEYS.BULK_FORM_CONFIG);
     await this.invalidatePattern(CACHE_PATTERNS.CATEGORIES);
     await this.invalidateHome();
   }

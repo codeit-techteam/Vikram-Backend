@@ -87,13 +87,46 @@ export default () => ({
   },
   otp: {
     /**
-     * Fixed login OTP (default 123456). Enabled unless OTP_DEV_BYPASS_ENABLED=false.
-     * Temporary until SMS OTP is wired — turn it off in production after that.
+     * Fixed login OTP for local/dev only. Ignored when MSG91_ENABLED=true.
+     * Set OTP_DEV_BYPASS_ENABLED=false to issue random local OTPs.
      */
     devBypassCode: process.env.OTP_DEV_BYPASS_CODE ?? '123456',
-    devBypassEnabled: process.env.OTP_DEV_BYPASS_ENABLED !== 'false',
+    devBypassEnabled:
+      process.env.MSG91_ENABLED === 'true'
+        ? false
+        : process.env.OTP_DEV_BYPASS_ENABLED !== 'false',
     /** @deprecated Bypass now applies to every phone when enabled. */
     devPhone: process.env.OTP_DEV_PHONE ?? '8240890242',
+    expirySeconds: parseInt(
+      process.env.MSG91_OTP_EXPIRY_SECONDS ??
+        process.env.OTP_EXPIRY_SECONDS ??
+        '300',
+      10,
+    ),
+    resendCooldownSeconds: parseInt(
+      process.env.MSG91_OTP_RESEND_COOLDOWN_SECONDS ??
+        process.env.OTP_RESEND_COOLDOWN_SECONDS ??
+        '30',
+      10,
+    ),
+  },
+  msg91: {
+    enabled: process.env.MSG91_ENABLED === 'true',
+    authKey: process.env.MSG91_AUTH_KEY ?? '',
+    otpTemplateId:
+      process.env.MSG91_OTP_TEMPLATE_ID ?? '6af2b8558c461697b9069132',
+    senderId: process.env.MSG91_SENDER_ID ?? 'BAJRIW',
+    countryCode: process.env.MSG91_COUNTRY_CODE ?? '91',
+    otpLength: parseInt(process.env.MSG91_OTP_LENGTH ?? '6', 10),
+    otpExpirySeconds: parseInt(
+      process.env.MSG91_OTP_EXPIRY_SECONDS ?? '300',
+      10,
+    ),
+    otpResendCooldownSeconds: parseInt(
+      process.env.MSG91_OTP_RESEND_COOLDOWN_SECONDS ?? '30',
+      10,
+    ),
+    timeoutMs: parseInt(process.env.MSG91_TIMEOUT_MS ?? '12000', 10),
   },
   shopping: {
     deliveryCharge: parseInt(process.env.DELIVERY_CHARGE ?? '150', 10),
@@ -255,5 +288,16 @@ export default () => ({
       (process.env.R2_ACCOUNT_ID
         ? `https://${process.env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`
         : ''),
+  },
+  voice: {
+    provider: process.env.VOICE_TRANSCRIPTION_PROVIDER ?? 'auto',
+    openaiApiKey: process.env.OPENAI_API_KEY ?? '',
+    openaiModel: process.env.OPENAI_TRANSCRIPTION_MODEL ?? 'whisper-1',
+    groqApiKey: process.env.GROQ_API_KEY ?? '',
+    groqModel: process.env.GROQ_TRANSCRIPTION_MODEL ?? 'whisper-large-v3-turbo',
+    timeoutMs: parseInt(
+      process.env.VOICE_TRANSCRIPTION_TIMEOUT_MS ?? '20000',
+      10,
+    ),
   },
 });

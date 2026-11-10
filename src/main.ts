@@ -12,6 +12,7 @@ import { setupSwagger, getSwaggerUrl } from './common/config/swagger.config';
 import { isOriginAllowed } from './common/config/cors.util';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { ApiResponseInterceptor } from './common/interceptors/api-response.interceptor';
+import { RequestTimingInterceptor } from './common/interceptors/request-timing.interceptor';
 
 dns.setDefaultResultOrder('ipv4first');
 
@@ -87,7 +88,10 @@ async function bootstrap() {
   );
 
   app.useGlobalFilters(new AllExceptionsFilter());
-  app.useGlobalInterceptors(new ApiResponseInterceptor(app.get(Reflector)));
+  app.useGlobalInterceptors(
+    new RequestTimingInterceptor(),
+    new ApiResponseInterceptor(app.get(Reflector)),
+  );
 
   app.setGlobalPrefix(apiPrefix, {
     exclude: [

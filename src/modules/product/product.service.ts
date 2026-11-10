@@ -68,9 +68,30 @@ const PRODUCT_LIST_INCLUDE = {
     // List cards only need the primary/thumbnail image.
     take: 1,
   },
+  // List cards use product-level price; detail loads the full variant set.
   variants: {
     where: { deletedAt: null, isActive: true },
     orderBy: { displayOrder: 'asc' as const },
+    take: 1,
+    select: {
+      id: true,
+      attribute: true,
+      value: true,
+      attributes: true,
+      label: true,
+      displayUnit: true,
+      size: true,
+      sizeUnit: true,
+      sku: true,
+      price: true,
+      mrp: true,
+      bulkPrice: true,
+      stock: true,
+      inStock: true,
+      isActive: true,
+      imageUrl: true,
+      displayOrder: true,
+    },
   },
 } satisfies Prisma.ProductInclude;
 
@@ -151,26 +172,24 @@ export class ProductService {
       }),
     ]);
 
-    const stockMap = await this.getStockMap(
-      products.map((p) => p.id),
-      hubId,
-    );
-    const hubInvMap = await this.getHubInventoryMap(
-      products.map((p) => p.id),
-      hubId,
-    );
-    const etaMap = await this.catalogEtaMap(products, distanceKm);
+    const productIds = products.map((p) => p.id);
+    const [stockMap, hubInvMap, etaMap] = await Promise.all([
+      this.getStockMap(productIds, hubId),
+      this.getHubInventoryMap(productIds, hubId),
+      this.catalogEtaMap(products, distanceKm),
+    ]);
 
-    const hydrated = await this.hydrateCatalogProducts(products);
-
+    // Skip variant hydrate-on-read for list — that path can WRITE missing
+    // variants and re-query, which stalls category screens. Detail still hydrates.
     const result: ProductListResponseDto = {
-      items: hydrated.map((p) =>
+      items: products.map((p) =>
         this.mapProduct(
           p,
-          true,
+          false,
           stockMap.get(p.id),
           hubInvMap.get(p.id),
           etaMap.get(p.id),
+          { leanList: true },
         ),
       ),
       meta: buildPaginationMeta(page, limit, total),
@@ -1124,14 +1143,15 @@ export class ProductService {
     >,
     etaMap?: Map<string, DeliveryEtaCalculationResult>,
   ): Promise<ProductResponseDto[]> {
-    const hydrated = await this.hydrateCatalogProducts(products);
-    return hydrated.map((product) =>
+    // Home/list rails must stay read-only and lean — hydrate writes belong on detail.
+    return products.map((product) =>
       this.mapProduct(
         product,
-        true,
+        false,
         stockMap.get(product.id),
         hubInvMap.get(product.id),
-        etaMap?.get(product.id),
+        etaMap?.get(product.id) ?? null,
+        { leanList: true },
       ),
     );
   }
@@ -1371,6 +1391,7 @@ export class ProductService {
       hubName?: string;
     }>,
     etaPreview: DeliveryEtaCalculationResult | null = null,
+    options?: { leanList?: boolean },
   ): ProductResponseDto {
     const retailPrice = Number(product.retailPrice);
     const mrp = product.mrp != null ? Number(product.mrp) : null;
@@ -1399,8 +1420,11 @@ export class ProductService {
       ],
       { updatedAt: product.updatedAt },
     );
-    const bulkPricing = this.resolveBulkPricing(product);
-    const isBulkAvailable = bulkPricing.length > 0;
+    const leanList = options?.leanList === true;
+    const bulkPricing = leanList ? [] : this.resolveBulkPricing(product);
+    const isBulkAvailable = leanList
+      ? Boolean(product.bulkPrice) || product.bulkThreshold > 0
+      : bulkPricing.length > 0;
     const averageRating =
       product.averageRating != null ? Number(product.averageRating) : 0;
     const reviewCount = product.reviewCount ?? 0;
@@ -1408,11 +1432,20 @@ export class ProductService {
     const mappedVariants = includeVariants
       ? this.mapVariants(product.variants, mrp)
       : undefined;
-    const variantCount = mappedVariants?.length ?? 0;
-    const variants = variantCount > 0 ? mappedVariants : undefined;
+    const variantCount = includeVariants
+      ? (mappedVariants?.length ?? 0)
+      : product.hasVariants
+        ? Math.max(product.variants?.length ?? 0, 1)
+        : (product.variants?.length ?? 0);
+    const variants =
+      includeVariants && mappedVariants && mappedVariants.length > 0
+        ? mappedVariants
+        : undefined;
     const cheapestVariant = variants
       ? [...variants].sort((a, b) => a.price - b.price)[0]
-      : undefined;
+      : !includeVariants && product.variants?.[0]
+        ? this.mapVariants(product.variants.slice(0, 1), mrp)[0]
+        : undefined;
     const variantAttribute = variants?.[0]?.attribute ?? null;
     const deliveryEligible = stockLeft > 0;
     const unit =
@@ -1424,6 +1457,10 @@ export class ProductService {
 
     const parent = product.category.parent;
     const isChildCategory = Boolean(product.category.parentId && parent);
+    const listPrice =
+      cheapestVariant != null ? Number(cheapestVariant.price) : retailPrice;
+    const listMrp =
+      cheapestVariant?.mrp != null ? Number(cheapestVariant.mrp) : mrp;
 
     const base: ProductResponseDto = {
       id: product.id,
@@ -1434,7 +1471,9 @@ export class ProductService {
       detailName: product.detailName,
       brand: product.brand,
       brandLogoUrl: product.brandLogoUrl ?? null,
-      description: htmlToPlainText(product.description) || null,
+      description: leanList
+        ? null
+        : htmlToPlainText(product.description) || null,
       categoryId: product.categoryId,
       categorySlug: product.category.slug,
       categoryName: product.category.name,
@@ -1459,14 +1498,14 @@ export class ProductService {
       status: product.status,
       spec: product.spec,
       unit,
-      retailPrice,
-      price: retailPrice,
-      mrp,
-      discountPercent: this.discountPercent(mrp, retailPrice),
+      retailPrice: listPrice,
+      price: listPrice,
+      mrp: listMrp,
+      discountPercent: this.discountPercent(listMrp, listPrice),
       gst: Number(product.gst),
       thumbnail,
       imageUrl: thumbnail,
-      gallery,
+      gallery: leanList ? (thumbnail ? [thumbnail] : []) : gallery,
       bulkPrice,
       bulkThreshold: product.bulkThreshold,
       bulkLabel: normalizeBulkLabel(product.bulkLabel) ?? product.bulkLabel,
@@ -1480,7 +1519,7 @@ export class ProductService {
           ? Number(product.weightPerUnitKg)
           : null,
       logisticsType: product.logisticsType ?? null,
-      hasVariants: variantCount > 0,
+      hasVariants: product.hasVariants || variantCount > 0,
       defaultVariantId: product.defaultVariantId,
       variantCount,
       variantAttribute,
@@ -1502,12 +1541,16 @@ export class ProductService {
       deliveryMessage: etaPreview?.deliveryMessage ?? undefined,
       membershipPrice,
       isBulkAvailable,
-      images: imageRows
-        .map((img) => this.mapMediaItem(img, product.updatedAt))
-        .filter((img) => Boolean(img.url)),
-      media: product.images
-        .map((img) => this.mapMediaItem(img, product.updatedAt))
-        .filter((img) => Boolean(img.url)),
+      images: leanList
+        ? []
+        : imageRows
+            .map((img) => this.mapMediaItem(img, product.updatedAt))
+            .filter((img) => Boolean(img.url)),
+      media: leanList
+        ? []
+        : product.images
+            .map((img) => this.mapMediaItem(img, product.updatedAt))
+            .filter((img) => Boolean(img.url)),
     };
 
     if (variants) {
@@ -1515,7 +1558,7 @@ export class ProductService {
       base.variantList = variants;
     }
 
-    if (product.specs) {
+    if (!leanList && product.specs) {
       base.specs = product.specs as Record<string, string> | null;
     }
 

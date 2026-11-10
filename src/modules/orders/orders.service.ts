@@ -48,7 +48,11 @@ import {
 import type { DeliveryPreferenceSnapshot } from '../delivery/delivery-preference.view';
 import { CancelOrderDto } from './dto/cancel-order.dto';
 import { PlaceOrderDto, OrderResponseDto } from './dto/order.dto';
-import { OrderListQueryDto } from './dto/order-query.dto';
+import {
+  ACTIVE_ORDER_STATUSES,
+  OrderListQueryDto,
+  OrderStatusGroup,
+} from './dto/order-query.dto';
 import {
   OrderDetailResponseDto,
   OrderItemResponseDto,
@@ -1127,18 +1131,25 @@ export class OrdersService {
     query: OrderListQueryDto,
   ): Promise<OrderListResponseDto> {
     const page = query.page ?? 1;
-    const limit = query.limit ?? 20;
+    const limit = Math.min(query.limit ?? 20, 100);
     const cacheKey =
       CACHE_KEYS.ORDERS(customerId) +
       `:${hashQueryParams({ ...query, page, limit })}`;
 
+    // Never cache search results or active-status snapshots for long — payment /
+    // delivery status must stay fresh. Short TTL still helps tab revisits.
     const cached = await this.cache.get<OrderListResponseDto>(cacheKey);
-    if (cached) return cached;
+    if (cached && !query.search) return cached;
 
+    const search = query.search?.trim();
     const where: Prisma.OrderWhereInput = {
       customerId,
       deletedAt: null,
-      ...(query.status ? { orderStatus: query.status } : {}),
+      ...(query.status
+        ? { orderStatus: query.status }
+        : query.statusGroup === OrderStatusGroup.ACTIVE
+          ? { orderStatus: { in: ACTIVE_ORDER_STATUSES } }
+          : {}),
       ...(query.fromDate || query.toDate
         ? {
             createdAt: {
@@ -1147,6 +1158,24 @@ export class OrdersService {
                 ? { lte: new Date(`${query.toDate}T23:59:59.999Z`) }
                 : {}),
             },
+          }
+        : {}),
+      ...(search
+        ? {
+            OR: [
+              { orderNumber: { contains: search, mode: 'insensitive' } },
+              {
+                items: {
+                  some: {
+                    OR: [
+                      { name: { contains: search, mode: 'insensitive' } },
+                      { brand: { contains: search, mode: 'insensitive' } },
+                      { sku: { contains: search, mode: 'insensitive' } },
+                    ],
+                  },
+                },
+              },
+            ],
           }
         : {}),
     };
@@ -1158,7 +1187,20 @@ export class OrdersService {
         orderBy: { createdAt: 'desc' },
         skip: (page - 1) * limit,
         take: limit,
-        include: {
+        // Lean select — Order rows are wide; list cards need ~12 scalars + snapshots.
+        select: {
+          id: true,
+          orderNumber: true,
+          orderStatus: true,
+          grandTotal: true,
+          paymentStatus: true,
+          paymentMethod: true,
+          createdAt: true,
+          updatedAt: true,
+          deliveredAt: true,
+          expectedDeliveryAt: true,
+          isEmergency: true,
+          priorityOrder: true,
           items: ORDER_ITEMS_SNAPSHOT_ONLY,
         },
       }),
@@ -1169,7 +1211,12 @@ export class OrdersService {
       meta: buildPaginationMeta(page, limit, total),
     };
 
-    await this.cache.set(cacheKey, result, CACHE_TTL.ORDERS);
+    const ttl = query.search
+      ? Math.min(CACHE_TTL.ORDERS, 30)
+      : query.statusGroup === OrderStatusGroup.ACTIVE
+        ? Math.min(CACHE_TTL.ORDERS, 60)
+        : CACHE_TTL.ORDERS;
+    await this.cache.set(cacheKey, result, ttl);
     return result;
   }
 
@@ -1181,7 +1228,21 @@ export class OrdersService {
       where: { customerId, deletedAt: null },
       orderBy: { createdAt: 'desc' },
       take: limit,
-      include: { items: ORDER_ITEMS_SNAPSHOT_ONLY },
+      select: {
+        id: true,
+        orderNumber: true,
+        orderStatus: true,
+        grandTotal: true,
+        paymentStatus: true,
+        paymentMethod: true,
+        createdAt: true,
+        updatedAt: true,
+        deliveredAt: true,
+        expectedDeliveryAt: true,
+        isEmergency: true,
+        priorityOrder: true,
+        items: ORDER_ITEMS_SNAPSHOT_ONLY,
+      },
     });
 
     return orders.map((order) => this.mapListItem(order));

@@ -18,7 +18,8 @@ export const CACHE_TTL = {
   SEARCH_TRENDING: 600,
   CART: 300,
   WISHLIST: 600,
-  ORDERS: 300,
+  /** Brief — payment/delivery status must not stick; socket/focus refresh fills gaps. */
+  ORDERS: 60,
   PROFILE: 600,
   SITES: 600,
   REVIEWS: 300,
@@ -26,6 +27,8 @@ export const CACHE_TTL = {
   MEMBERSHIP: 300,
   LOYALTY: 120,
   BULK: 180,
+  /** Form options track catalog categories; long TTL + invalidate on category writes. */
+  BULK_FORM_CONFIG: 600,
   TESTIMONIALS: 600,
   EMERGENCY: 180,
   ADS: 600,
@@ -89,6 +92,7 @@ export const CACHE_KEYS = {
   LOYALTY: (customerId: string) => `loyalty:${customerId}`,
   BULK: (customerId: string) => `bulk:${customerId}`,
   BULK_DETAIL: (customerId: string, id: string) => `bulk:${customerId}:${id}`,
+  BULK_FORM_CONFIG: 'bulk:form-config',
   TESTIMONIALS: 'testimonials:published',
   GEOCODE_REVERSE: (lat: string, lng: string) => `geocode:reverse:${lat},${lng}`,
   GEOCODE_FORWARD: (query: string) => `geocode:forward:${query}`,

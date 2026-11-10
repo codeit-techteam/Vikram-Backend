@@ -163,7 +163,11 @@ describe('CustomerExecutiveService access control', () => {
     getClient: () => redisClient,
   };
   const otpService = {
-    sendOtp: jest.fn().mockResolvedValue({ expiresIn: 300, otp: '123456' }),
+    sendOtp: jest.fn().mockResolvedValue({
+      expiresIn: 300,
+      resendAvailableIn: 30,
+      otp: '123456',
+    }),
     verifyOtp: jest.fn().mockResolvedValue(undefined),
   };
   const cartService = {

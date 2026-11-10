@@ -7,83 +7,138 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as bcrypt from 'bcrypt';
+import { createHash } from 'crypto';
 import { RedisService } from '../../common/database/redis.service';
 import { PrismaService } from '../../common/database/prisma.service';
 import { normalizePhone } from '../../common/utils/phone.util';
+import { Msg91OtpService } from './msg91/msg91-otp.service';
+import { OtpRateLimiter } from './otp-rate-limiter';
 import {
   LOGIN_ATTEMPTS_PREFIX,
   LOGIN_ATTEMPTS_TTL_SECONDS,
   LOGIN_MAX_ATTEMPTS,
+  MSG91_OTP_HASH_PLACEHOLDER,
   OTP_ATTEMPTS_PREFIX,
   OTP_LENGTH,
+  OTP_MAX_IP_SENDS_PER_WINDOW,
   OTP_MAX_SENDS_PER_WINDOW,
   OTP_MAX_VERIFY_ATTEMPTS,
   OTP_RATE_LIMIT_WINDOW_SECONDS,
   OTP_RATE_PREFIX,
   OTP_REDIS_PREFIX,
+  OTP_RESEND_COOLDOWN_SECONDS,
   OTP_TTL_SECONDS,
 } from './otp.constants';
+
+export interface SendOtpResult {
+  expiresIn: number;
+  resendAvailableIn: number;
+  /** Present only for local/dev OTP when MSG91 is disabled and non-production. */
+  otp?: string;
+}
 
 @Injectable()
 export class OtpService {
   private readonly logger = new Logger(OtpService.name);
+  private readonly rateLimiter: OtpRateLimiter;
 
   constructor(
     private readonly redisService: RedisService,
     private readonly prisma: PrismaService,
     private readonly configService: ConfigService,
-  ) {}
+    private readonly msg91OtpService: Msg91OtpService,
+  ) {
+    const expirySeconds = this.getExpirySeconds();
+    const resendCooldown = this.getResendCooldownSeconds();
 
-  async sendOtp(mobile: string): Promise<{ expiresIn: number; otp: string }> {
-    const phone = normalizePhone(mobile);
-
-    if (this.redisService.isEnabled()) {
-      await this.enforceRateLimit(phone);
-    }
-
-    const otp = this.generateOtp(phone);
-    const otpHash = await bcrypt.hash(otp, 10);
-    const expiresAt = new Date(Date.now() + OTP_TTL_SECONDS * 1000);
-
-    if (this.redisService.isEnabled()) {
-      const client = this.redisService.getClient();
-      await client.setex(
-        `${OTP_REDIS_PREFIX}${phone}`,
-        OTP_TTL_SECONDS,
-        otpHash,
-      );
-      await client.del(`${OTP_ATTEMPTS_PREFIX}${phone}`);
-    }
-
-    await this.prisma.otpRecord.create({
-      data: {
-        phone,
-        otpHash,
-        expiresAt,
-        purpose: 'LOGIN',
-      },
+    this.rateLimiter = new OtpRateLimiter({
+      maxSendsPerWindow: OTP_MAX_SENDS_PER_WINDOW,
+      sendWindowMs: OTP_RATE_LIMIT_WINDOW_SECONDS * 1000,
+      maxVerifyAttempts: OTP_MAX_VERIFY_ATTEMPTS,
+      verifyWindowMs: expirySeconds * 1000,
+      resendCooldownMs: resendCooldown * 1000,
+      maxIpSendsPerWindow: OTP_MAX_IP_SENDS_PER_WINDOW,
+      ipWindowMs: OTP_RATE_LIMIT_WINDOW_SECONDS * 1000,
     });
+  }
 
-    if (this.configService.get<string>('app.env') !== 'production') {
-      this.logger.debug(`OTP for ${phone}: ${otp}`);
+  async sendOtp(
+    mobile: string,
+    options?: { ip?: string | null },
+  ): Promise<SendOtpResult> {
+    const phone = normalizePhone(mobile);
+    const expiresIn = this.getExpirySeconds();
+    const resendCooldown = this.getResendCooldownSeconds();
+
+    if (this.redisService.isEnabled()) {
+      await this.enforceRedisRateLimit(phone);
     }
 
-    return { expiresIn: OTP_TTL_SECONDS, otp };
+    this.rateLimiter.beginSend(phone, options?.ip);
+
+    try {
+      if (this.msg91OtpService.isEnabled()) {
+        await this.sendViaMsg91(phone, expiresIn);
+        this.rateLimiter.completeSend(phone, true);
+        return {
+          expiresIn,
+          resendAvailableIn: resendCooldown,
+        };
+      }
+
+      const otp = await this.sendLocalOtp(phone, expiresIn);
+      this.rateLimiter.completeSend(phone, true);
+
+      const result: SendOtpResult = {
+        expiresIn,
+        resendAvailableIn: resendCooldown,
+      };
+
+      if (this.shouldExposeLocalOtp()) {
+        result.otp = otp;
+      }
+
+      return result;
+    } catch (error) {
+      this.rateLimiter.completeSend(phone, false);
+      throw error;
+    }
   }
 
   async verifyOtp(mobile: string, otp: string): Promise<void> {
     if (this.isDevBypassOtp(otp)) {
+      this.logger.warn(
+        `Dev OTP bypass accepted for ******${normalizePhone(mobile).slice(-4)}`,
+      );
       return;
     }
 
     const phone = normalizePhone(mobile);
+    this.rateLimiter.beginVerify(phone);
 
-    if (this.redisService.isEnabled()) {
-      await this.verifyOtpWithRedis(phone, otp);
-      return;
+    try {
+      if (this.msg91OtpService.isEnabled()) {
+        await this.verifyViaMsg91(phone, otp);
+        this.rateLimiter.clearVerifyAttempts(phone);
+        return;
+      }
+
+      if (this.redisService.isEnabled()) {
+        await this.verifyOtpWithRedis(phone, otp);
+        this.rateLimiter.clearVerifyAttempts(phone);
+        return;
+      }
+
+      await this.verifyOtpWithDatabase(phone, otp);
+      this.rateLimiter.clearVerifyAttempts(phone);
+    } catch (error) {
+      this.rateLimiter.recordFailedVerify(phone);
+      throw error;
     }
+  }
 
-    await this.verifyOtpWithDatabase(phone, otp);
+  getResendAvailableIn(mobile: string): number {
+    return this.rateLimiter.getResendAvailableIn(normalizePhone(mobile));
   }
 
   async enforceLoginAttempts(mobile: string): Promise<void> {
@@ -128,6 +183,109 @@ export class OtpService {
     await this.redisService.getClient().del(`${LOGIN_ATTEMPTS_PREFIX}${phone}`);
   }
 
+  private async sendViaMsg91(phone: string, expiresIn: number): Promise<void> {
+    const { requestId } = await this.msg91OtpService.sendOtp(phone);
+    const expiresAt = new Date(Date.now() + expiresIn * 1000);
+    const otpHash = createHash('sha256')
+      .update(`${MSG91_OTP_HASH_PLACEHOLDER}:${requestId || phone}:${Date.now()}`)
+      .digest('hex');
+
+    // Invalidate prior unused LOGIN sessions for this phone.
+    await this.prisma.otpRecord.updateMany({
+      where: {
+        phone,
+        purpose: 'LOGIN',
+        isUsed: false,
+        expiresAt: { gte: new Date() },
+      },
+      data: { isUsed: true },
+    });
+
+    await this.prisma.otpRecord.create({
+      data: {
+        phone,
+        otpHash,
+        expiresAt,
+        purpose: 'LOGIN',
+      },
+    });
+
+    this.logger.log(
+      `MSG91 OTP accepted for ******${phone.slice(-4)}${requestId ? ` (request_id=${requestId})` : ''}`,
+    );
+  }
+
+  private async verifyViaMsg91(phone: string, otp: string): Promise<void> {
+    const record = await this.prisma.otpRecord.findFirst({
+      where: {
+        phone,
+        purpose: 'LOGIN',
+        isUsed: false,
+        expiresAt: { gte: new Date() },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    if (!record) {
+      throw new BadRequestException(
+        'OTP expired or not found. Please request a new OTP.',
+      );
+    }
+
+    if (record.attempts >= OTP_MAX_VERIFY_ATTEMPTS) {
+      throw new HttpException(
+        'Maximum OTP verification attempts exceeded. Please request a new OTP.',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+
+    try {
+      await this.msg91OtpService.verifyOtp(phone, otp);
+    } catch (error) {
+      await this.prisma.otpRecord.update({
+        where: { id: record.id },
+        data: { attempts: { increment: 1 } },
+      });
+      throw error;
+    }
+
+    await this.prisma.otpRecord.update({
+      where: { id: record.id },
+      data: { isUsed: true },
+    });
+  }
+
+  private async sendLocalOtp(phone: string, expiresIn: number): Promise<string> {
+    const otp = this.generateOtp();
+    const otpHash = await bcrypt.hash(otp, 10);
+    const expiresAt = new Date(Date.now() + expiresIn * 1000);
+
+    if (this.redisService.isEnabled()) {
+      const client = this.redisService.getClient();
+      await client.setex(
+        `${OTP_REDIS_PREFIX}${phone}`,
+        expiresIn,
+        otpHash,
+      );
+      await client.del(`${OTP_ATTEMPTS_PREFIX}${phone}`);
+    }
+
+    await this.prisma.otpRecord.create({
+      data: {
+        phone,
+        otpHash,
+        expiresAt,
+        purpose: 'LOGIN',
+      },
+    });
+
+    if (this.configService.get<string>('app.env') !== 'production') {
+      this.logger.debug(`Local OTP issued for ******${phone.slice(-4)}`);
+    }
+
+    return otp;
+  }
+
   private async verifyOtpWithRedis(phone: string, otp: string): Promise<void> {
     const client = this.redisService.getClient();
     const attemptsKey = `${OTP_ATTEMPTS_PREFIX}${phone}`;
@@ -150,7 +308,7 @@ export class OtpService {
     const isValid = await bcrypt.compare(otp, storedHash);
     if (!isValid) {
       await client.incr(attemptsKey);
-      await client.expire(attemptsKey, OTP_TTL_SECONDS);
+      await client.expire(attemptsKey, this.getExpirySeconds());
       throw new BadRequestException('Invalid OTP. Please try again.');
     }
 
@@ -209,7 +367,7 @@ export class OtpService {
     });
   }
 
-  private async enforceRateLimit(phone: string): Promise<void> {
+  private async enforceRedisRateLimit(phone: string): Promise<void> {
     const client = this.redisService.getClient();
     const key = `${OTP_RATE_PREFIX}${phone}`;
     const count = await client.incr(key);
@@ -227,10 +385,10 @@ export class OtpService {
   }
 
   /**
-   * When bypass is enabled (default), every number uses 123456.
-   * Set OTP_DEV_BYPASS_ENABLED=false to issue random OTPs.
+   * Local OTP generation. Bypass returns a fixed code only when MSG91 is off
+   * and OTP_DEV_BYPASS_ENABLED is not false.
    */
-  private generateOtp(_phone: string): string {
+  private generateOtp(): string {
     if (this.isDevBypassEnabled()) {
       return this.getDevBypassCode();
     }
@@ -240,7 +398,19 @@ export class OtpService {
     ).join('');
   }
 
+  private shouldExposeLocalOtp(): boolean {
+    return (
+      !this.msg91OtpService.isEnabled() &&
+      this.configService.get<string>('app.env') !== 'production'
+    );
+  }
+
   private isDevBypassEnabled(): boolean {
+    // When MSG91 is live, always verify through the provider — never accept a fixed code.
+    if (this.msg91OtpService.isEnabled()) {
+      return false;
+    }
+
     return this.configService.get<boolean>('otp.devBypassEnabled') === true;
   }
 
@@ -250,5 +420,24 @@ export class OtpService {
 
   private isDevBypassOtp(otp: string): boolean {
     return this.isDevBypassEnabled() && otp === this.getDevBypassCode();
+  }
+
+  private getExpirySeconds(): number {
+    if (this.msg91OtpService.isEnabled()) {
+      return this.msg91OtpService.getExpirySeconds();
+    }
+    return (
+      this.configService.get<number>('otp.expirySeconds') ?? OTP_TTL_SECONDS
+    );
+  }
+
+  private getResendCooldownSeconds(): number {
+    if (this.msg91OtpService.isEnabled()) {
+      return this.msg91OtpService.getResendCooldownSeconds();
+    }
+    return (
+      this.configService.get<number>('otp.resendCooldownSeconds') ??
+      OTP_RESEND_COOLDOWN_SECONDS
+    );
   }
 }

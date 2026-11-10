@@ -20,6 +20,17 @@ export class SendOtpDto {
     message: 'mobile must be a valid Indian mobile number',
   })
   mobile!: string;
+
+  @ApiPropertyOptional({
+    example: '+91',
+    description: 'Optional country code. Indian +91 is assumed when omitted.',
+  })
+  @IsOptional()
+  @IsString()
+  @Matches(/^(\+?91)$/, {
+    message: 'Only Indian country code (+91) is supported',
+  })
+  countryCode?: string;
 }
 
 export class VerifyOtpDto {
@@ -30,6 +41,17 @@ export class VerifyOtpDto {
     message: 'mobile must be a valid Indian mobile number',
   })
   mobile!: string;
+
+  @ApiPropertyOptional({
+    example: '+91',
+    description: 'Optional country code. Indian +91 is assumed when omitted.',
+  })
+  @IsOptional()
+  @IsString()
+  @Matches(/^(\+?91)$/, {
+    message: 'Only Indian country code (+91) is supported',
+  })
+  countryCode?: string;
 
   @ApiProperty({ example: '123456', description: '6-digit OTP' })
   @IsString()

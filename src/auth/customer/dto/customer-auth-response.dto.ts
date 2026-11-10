@@ -15,12 +15,22 @@ export class SendOtpResponseDto {
   @ApiProperty({ example: 300 })
   expiresIn!: number;
 
-  @ApiProperty({ example: '+919876543210' })
+  @ApiProperty({
+    example: 30,
+    description: 'Seconds until the next OTP send is allowed',
+  })
+  resendAvailableIn!: number;
+
+  @ApiProperty({
+    example: '******3210',
+    description: 'Masked mobile number shown to the client',
+  })
   mobile!: string;
 
   @ApiPropertyOptional({
     example: '123456',
-    description: 'Returned only in non-production for Swagger/local testing',
+    description:
+      'Returned only when MSG91 is disabled and NODE_ENV is not production (local/Swagger testing)',
   })
   otp?: string;
 }

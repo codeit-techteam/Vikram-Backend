@@ -54,14 +54,38 @@ services:
       - key: DB_SEED_IF_EMPTY
         scope: RUN_TIME
         value: "true"
-      # Temporary login bypass so Expo can reach Home with OTP 123456.
-      # Turn this off once real SMS OTP is live.
+      # Set OTP_DEV_BYPASS_ENABLED=false after MSG91_AUTH_KEY is configured and MSG91_ENABLED=true.
       - key: OTP_DEV_BYPASS_ENABLED
         scope: RUN_TIME
         value: "true"
       - key: OTP_DEV_BYPASS_CODE
         scope: RUN_TIME
         value: "123456"
+      # MSG91 OTP — set MSG91_AUTH_KEY in App Platform, then flip MSG91_ENABLED to "true".
+      - key: MSG91_ENABLED
+        scope: RUN_TIME
+        value: "false"
+      - key: MSG91_AUTH_KEY
+        scope: RUN_TIME
+        type: SECRET
+      - key: MSG91_OTP_TEMPLATE_ID
+        scope: RUN_TIME
+        value: "6af2b8558c461697b9069132"
+      - key: MSG91_SENDER_ID
+        scope: RUN_TIME
+        value: "BAJRIW"
+      - key: MSG91_COUNTRY_CODE
+        scope: RUN_TIME
+        value: "91"
+      - key: MSG91_OTP_LENGTH
+        scope: RUN_TIME
+        value: "6"
+      - key: MSG91_OTP_EXPIRY_SECONDS
+        scope: RUN_TIME
+        value: "300"
+      - key: MSG91_OTP_RESEND_COOLDOWN_SECONDS
+        scope: RUN_TIME
+        value: "30"
       - key: FIREBASE_PROJECT_ID
         scope: RUN_TIME
         type: SECRET

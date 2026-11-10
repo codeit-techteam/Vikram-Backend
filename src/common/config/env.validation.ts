@@ -175,6 +175,50 @@ class EnvironmentVariables {
 
   @IsString()
   @IsOptional()
+  OTP_EXPIRY_SECONDS?: string;
+
+  @IsString()
+  @IsOptional()
+  OTP_RESEND_COOLDOWN_SECONDS?: string;
+
+  @IsString()
+  @IsOptional()
+  MSG91_ENABLED?: string;
+
+  @IsString()
+  @IsOptional()
+  MSG91_AUTH_KEY?: string;
+
+  @IsString()
+  @IsOptional()
+  MSG91_OTP_TEMPLATE_ID?: string;
+
+  @IsString()
+  @IsOptional()
+  MSG91_SENDER_ID?: string;
+
+  @IsString()
+  @IsOptional()
+  MSG91_COUNTRY_CODE?: string;
+
+  @IsString()
+  @IsOptional()
+  MSG91_OTP_LENGTH?: string;
+
+  @IsString()
+  @IsOptional()
+  MSG91_OTP_EXPIRY_SECONDS?: string;
+
+  @IsString()
+  @IsOptional()
+  MSG91_OTP_RESEND_COOLDOWN_SECONDS?: string;
+
+  @IsString()
+  @IsOptional()
+  MSG91_TIMEOUT_MS?: string;
+
+  @IsString()
+  @IsOptional()
   MEMBERSHIP_CRON?: string;
 
   @IsString()
@@ -250,6 +294,31 @@ class EnvironmentVariables {
   @IsNumber()
   @IsOptional()
   GOOGLE_MAPS_TIMEOUT_MS?: number;
+
+  @IsString()
+  @IsOptional()
+  VOICE_TRANSCRIPTION_PROVIDER?: string;
+
+  @IsString()
+  @IsOptional()
+  OPENAI_API_KEY?: string;
+
+  @IsString()
+  @IsOptional()
+  OPENAI_TRANSCRIPTION_MODEL?: string;
+
+  @IsString()
+  @IsOptional()
+  GROQ_API_KEY?: string;
+
+  @IsString()
+  @IsOptional()
+  GROQ_TRANSCRIPTION_MODEL?: string;
+
+  @Type(() => Number)
+  @IsNumber()
+  @IsOptional()
+  VOICE_TRANSCRIPTION_TIMEOUT_MS?: number;
 }
 
 const NUMERIC_ENV_KEYS = [
@@ -266,6 +335,7 @@ const NUMERIC_ENV_KEYS = [
   'SCHEDULER_STALLED_INTERVAL_MS',
   'SCHEDULER_LOCK_DURATION_MS',
   'GOOGLE_MAPS_TIMEOUT_MS',
+  'VOICE_TRANSCRIPTION_TIMEOUT_MS',
 ] as const;
 
 export function validate(config: Record<string, unknown>) {

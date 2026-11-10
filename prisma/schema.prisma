@@ -740,6 +740,7 @@ model Category {
   parent   Category?  @relation("CategoryHierarchy", fields: [parentId], references: [id], onDelete: SetNull)
   children Category[] @relation("CategoryHierarchy")
   products Product[]
+  aliases  CategoryAlias[]
   bulkEnquiries BulkEnquiry[]
 
   @@index([slug])
@@ -748,6 +749,23 @@ model Category {
   @@index([parentId])
   @@index([deletedAt])
   @@map("categories")
+}
+
+/// Spoken and typed synonyms for a category. Managed in the database so
+/// voice search can learn aliases without an app release. Built-in aliases
+/// are also seeded by the voice-search service.
+model CategoryAlias {
+  id         String   @id @default(uuid()) @db.Uuid
+  categoryId String   @map("category_id") @db.Uuid
+  alias      String   @db.VarChar(160)
+  locale     String   @default("en") @db.VarChar(10)
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  category Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@unique([categoryId, alias])
+  @@index([alias])
+  @@map("category_aliases")
 }
 
 // ─── Product ─────────────────────────────────────────────────────────────────
@@ -843,6 +861,9 @@ model Product {
   @@index([categoryId, productType, grade])
   @@index([productType])
   @@index([grade])
+  @@index([brand])
+  @@index([entityStatus, isVisible, displayOrder, priority])
+  @@index([entityStatus, isVisible, retailPrice])
   @@index([listingType, entityStatus])
   @@index([isFeatured, entityStatus, isVisible])
   @@index([isBestSelling, entityStatus, isVisible])
@@ -1893,6 +1914,8 @@ model Order {
   @@unique([customerId, idempotencyKey])
   @@index([customerId, orderStatus, createdAt(sort: Desc)])
   @@index([customerId, createdAt(sort: Desc)])
+  @@index([customerId, deletedAt, createdAt(sort: Desc)])
+  @@index([customerId, deletedAt, orderStatus, createdAt(sort: Desc)])
   @@index([hubId, orderStatus])
   @@index([hubAssignmentReason])
   @@index([assignedDriverId])
