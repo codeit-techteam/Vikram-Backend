@@ -68,6 +68,7 @@ import {
 } from './orders.constants';
 import { getOrderStatusLabel } from './order-lifecycle.constants';
 import { DeliveryScheduleService } from '../delivery/delivery-schedule.service';
+import { GstService } from '../gst/gst.service';
 import { OrderEventsService } from './order-events.service';
 import {
   normalizeMediaUrl,
@@ -210,6 +211,7 @@ export class OrdersService {
     private readonly deliveryOperatingConfig: DeliveryOperatingConfigService,
     private readonly deliveryScheduleService: DeliveryScheduleService,
     private readonly orderEvents: OrderEventsService,
+    private readonly gstService: GstService,
   ) {}
 
   async placeOrder(
@@ -264,6 +266,11 @@ export class OrdersService {
           },
           items: existing.items.map((item) => this.mapOrderItem(item)),
           timeline: existing.timeline.map((t) => this.mapTimelineEvent(t)),
+          gstInvoiceEnabled: existing.gstInvoiceEnabled,
+          gstAccountId: existing.gstAccountId,
+          gstBillingSnapshot:
+            (existing.gstBillingSnapshot as Record<string, unknown> | null) ??
+            null,
           createdAt: existing.createdAt.toISOString(),
           updatedAt: existing.updatedAt.toISOString(),
         };
@@ -302,6 +309,14 @@ export class OrdersService {
           "We currently don't deliver to this location.",
       );
     }
+
+    const gstResolution = await this.gstService.resolveOrderGstSnapshot(
+      customerId,
+      {
+        gstInvoiceEnabled: dto.gstInvoiceEnabled === true,
+        gstAccountId: dto.gstAccountId ?? null,
+      },
+    );
 
     const preferenceType = (dto.deliveryPreferenceType ??
       checkout.deliveryOptions?.defaultPreference ??
@@ -590,6 +605,11 @@ export class OrdersService {
                 : null,
             deliveryTermsAcceptedAt:
               dto.deliveryTermsAccepted === true ? selectedAt : null,
+            gstInvoiceEnabled: gstResolution.gstInvoiceEnabled,
+            gstAccountId: gstResolution.gstAccountId,
+            gstBillingSnapshot: gstResolution.snapshot
+              ? (gstResolution.snapshot as unknown as Prisma.InputJsonValue)
+              : Prisma.JsonNull,
             expectedDeliveryAt,
             deliveryAddress: {
               id: checkout.address.id,
@@ -857,6 +877,10 @@ export class OrdersService {
       },
       items: order.items.map((item) => this.mapOrderItem(item)),
       timeline: order.timeline.map((t) => this.mapTimelineEvent(t)),
+      gstInvoiceEnabled: order.gstInvoiceEnabled,
+      gstAccountId: order.gstAccountId,
+      gstBillingSnapshot:
+        (order.gstBillingSnapshot as Record<string, unknown> | null) ?? null,
       createdAt: order.createdAt.toISOString(),
       updatedAt: order.updatedAt.toISOString(),
     };
@@ -1669,6 +1693,10 @@ export class OrdersService {
       invoiceStatus: order.invoice?.status ?? null,
       invoiceNumber: order.invoice?.invoiceNumber ?? null,
       invoiceId: order.invoice?.id ?? null,
+      gstInvoiceEnabled: order.gstInvoiceEnabled,
+      gstAccountId: order.gstAccountId,
+      gstBillingSnapshot:
+        (order.gstBillingSnapshot as Record<string, unknown> | null) ?? null,
       expectedDeliveryAt: order.expectedDeliveryAt?.toISOString() ?? null,
       isEmergency: order.isEmergency,
       loyaltyPointsUsed: order.loyaltyPointsUsed,

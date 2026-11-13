@@ -110,6 +110,24 @@ export class PlaceOrderDto {
   @IsInt()
   @Min(0)
   loyaltyPointsToRedeem?: number;
+
+  @ApiPropertyOptional({
+    description:
+      'When true, attach a verified GST account for business invoicing',
+    default: false,
+  })
+  @IsOptional()
+  @IsBoolean()
+  gstInvoiceEnabled?: boolean;
+
+  @ApiPropertyOptional({
+    description:
+      'Customer GST account UUID. Required when gstInvoiceEnabled is true.',
+    format: 'uuid',
+  })
+  @IsOptional()
+  @IsUUID()
+  gstAccountId?: string;
 }
 
 export class OrderItemResponseDto {
@@ -304,6 +322,15 @@ export class OrderResponseDto {
 
   @ApiProperty({ type: [OrderTimelineResponseDto] })
   timeline!: OrderTimelineResponseDto[];
+
+  @ApiPropertyOptional()
+  gstInvoiceEnabled?: boolean;
+
+  @ApiPropertyOptional({ nullable: true })
+  gstAccountId?: string | null;
+
+  @ApiPropertyOptional({ nullable: true, type: Object })
+  gstBillingSnapshot?: Record<string, unknown> | null;
 
   @ApiProperty()
   createdAt!: string;

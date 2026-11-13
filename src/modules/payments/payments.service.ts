@@ -926,6 +926,8 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
       deliveryTermsAccepted: dto.deliveryTermsAccepted,
       deliveryTermsVersion: dto.deliveryTermsVersion,
       loyaltyPointsToRedeem: dto.loyaltyPointsToRedeem,
+      gstInvoiceEnabled: dto.gstInvoiceEnabled,
+      gstAccountId: dto.gstAccountId,
       paymentMethod: PaymentMethod.RAZORPAY,
     };
     const placed = await this.ordersService.placeOrder(

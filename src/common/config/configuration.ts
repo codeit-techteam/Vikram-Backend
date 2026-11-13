@@ -254,6 +254,21 @@ export default () => ({
     email: process.env.COMPANY_EMAIL ?? '',
     website: process.env.COMPANY_WEBSITE ?? '',
   },
+  /**
+   * Surepass KYC — GSTIN verification (server-side only).
+   * Product: Corporate GSTIN Verification
+   * Default production base: https://kyc-api.surepass.io/api/v1
+   * Default endpoint: POST /corporate/gstin  body: { id_number }
+   */
+  surepass: {
+    baseUrl:
+      process.env.SUREPASS_BASE_URL ?? 'https://kyc-api.surepass.io/api/v1',
+    apiToken: process.env.SUREPASS_API_TOKEN ?? '',
+    customerId: process.env.SUREPASS_CUSTOMER_ID ?? '',
+    gstVerificationEndpoint:
+      process.env.SUREPASS_GST_VERIFICATION_ENDPOINT ?? '/corporate/gstin',
+    timeoutMs: parseInt(process.env.SUREPASS_TIMEOUT_MS ?? '15000', 10),
+  },
   invoice: {
     uploadsDir: process.env.INVOICE_UPLOADS_DIR ?? 'uploads/invoices',
     loyaltyPointValue: parseFloat(

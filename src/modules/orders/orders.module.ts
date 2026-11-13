@@ -3,13 +3,20 @@ import { CheckoutModule } from '../checkout/checkout.module';
 import { NotificationModule } from '../notification/notification.module';
 import { LoyaltyModule } from '../loyalty/loyalty.module';
 import { DeliveryModule } from '../delivery/delivery.module';
+import { GstModule } from '../gst/gst.module';
 import { OrdersController } from './orders.controller';
 import { OrdersService } from './orders.service';
 import { OrderEventsService } from './order-events.service';
 
 @Global()
 @Module({
-  imports: [CheckoutModule, NotificationModule, LoyaltyModule, DeliveryModule],
+  imports: [
+    CheckoutModule,
+    NotificationModule,
+    LoyaltyModule,
+    DeliveryModule,
+    GstModule,
+  ],
   controllers: [OrdersController],
   providers: [OrdersService, OrderEventsService],
   exports: [OrdersService, OrderEventsService],

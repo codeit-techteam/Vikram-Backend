@@ -665,6 +665,48 @@ export class InvoiceService {
     };
   }
 
+  private buildCustomerSnapshot(order: OrderWithRelations) {
+    const billing = order.gstBillingSnapshot as
+      | {
+          gstin?: string;
+          legalName?: string;
+          tradeName?: string | null;
+          registeredAddress?: string | null;
+          state?: string | null;
+          stateCode?: string | null;
+          verificationStatus?: string;
+        }
+      | null;
+
+    if (order.gstInvoiceEnabled && billing?.gstin) {
+      return {
+        id: order.customer.id,
+        fullName: order.customer.fullName,
+        phone: order.customer.phone,
+        email: order.customer.email,
+        companyName: billing.legalName ?? billing.tradeName ?? null,
+        gstNumber: billing.gstin,
+        gstInvoiceEnabled: true,
+        gstLegalName: billing.legalName ?? null,
+        gstTradeName: billing.tradeName ?? null,
+        gstRegisteredAddress: billing.registeredAddress ?? null,
+        gstState: billing.state ?? null,
+        gstStateCode: billing.stateCode ?? null,
+        gstVerificationStatus: billing.verificationStatus ?? null,
+      };
+    }
+
+    return {
+      id: order.customer.id,
+      fullName: order.customer.fullName,
+      phone: order.customer.phone,
+      email: order.customer.email,
+      companyName: order.customer.profile?.companyName ?? null,
+      gstNumber: order.customer.profile?.gstNumber ?? null,
+      gstInvoiceEnabled: false,
+    };
+  }
+
   private async generateInvoice(order: OrderWithRelations) {
     const year = new Date().getFullYear();
     const seq = await this.nextInvoiceSequence(year);
@@ -690,14 +732,7 @@ export class InvoiceService {
         grandTotal: decimalToNumber(order.grandTotal),
         paymentMethod: order.paymentMethod,
         paymentStatus: order.paymentStatus,
-        customerSnapshot: {
-          id: order.customer.id,
-          fullName: order.customer.fullName,
-          phone: order.customer.phone,
-          email: order.customer.email,
-          companyName: order.customer.profile?.companyName ?? null,
-          gstNumber: order.customer.profile?.gstNumber ?? null,
-        },
+        customerSnapshot: this.buildCustomerSnapshot(order),
         itemsSnapshot: order.items.map((item) => ({
           name: item.name,
           quantity: item.quantity,

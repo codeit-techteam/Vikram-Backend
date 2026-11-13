@@ -363,6 +363,20 @@ export class OrderDetailResponseDto {
   @ApiPropertyOptional()
   invoiceNumber?: string | null;
 
+  @ApiPropertyOptional({
+    description: 'Whether a GST business invoice was requested for this order',
+  })
+  gstInvoiceEnabled?: boolean;
+
+  @ApiPropertyOptional({ nullable: true, format: 'uuid' })
+  gstAccountId?: string | null;
+
+  @ApiPropertyOptional({
+    nullable: true,
+    description: 'Immutable GST billing snapshot captured at order time',
+  })
+  gstBillingSnapshot?: Record<string, unknown> | null;
+
   @ApiPropertyOptional()
   invoiceId?: string | null;
 

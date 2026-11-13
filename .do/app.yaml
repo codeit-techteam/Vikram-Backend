@@ -108,6 +108,22 @@ services:
       - key: RAZORPAY_MODE
         scope: RUN_TIME
         value: test
+      # Surepass GSTIN verification — set SUREPASS_API_TOKEN in App Platform secrets.
+      - key: SUREPASS_BASE_URL
+        scope: RUN_TIME
+        value: "https://kyc-api.surepass.io/api/v1"
+      - key: SUREPASS_API_TOKEN
+        scope: RUN_TIME
+        type: SECRET
+      - key: SUREPASS_CUSTOMER_ID
+        scope: RUN_TIME
+        type: SECRET
+      - key: SUREPASS_GST_VERIFICATION_ENDPOINT
+        scope: RUN_TIME
+        value: "/corporate/gstin"
+      - key: SUREPASS_TIMEOUT_MS
+        scope: RUN_TIME
+        value: "15000"
 databases:
   - name: db-pgsql-blr1-63888
     engine: PG

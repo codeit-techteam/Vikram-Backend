@@ -196,6 +196,8 @@ export class AdminOrdersService {
     const ageMs = now - order.createdAt.getTime();
     const { deliveryOtp: _otp, ...safeOrder } = order;
 
+    const gstBilling = order.gstBillingSnapshot as Record<string, unknown> | null;
+
     return {
       ...safeOrder,
       paymentProvider: order.payments[0]?.provider ?? null,
@@ -206,8 +208,31 @@ export class AdminOrdersService {
         order.paymentCollectedAt?.toISOString() ??
         null,
       statusLabel: getOrderStatusLabel(order.orderStatus),
+      gst: {
+        invoiceEnabled: order.gstInvoiceEnabled,
+        accountId: order.gstAccountId,
+        billingSnapshot: gstBilling,
+        gstin:
+          (typeof gstBilling?.gstin === 'string' ? gstBilling.gstin : null) ??
+          order.customer.profile?.gstNumber ??
+          null,
+        legalName:
+          (typeof gstBilling?.legalName === 'string'
+            ? gstBilling.legalName
+            : null) ??
+          order.customer.profile?.legalEntityName ??
+          order.customer.profile?.companyName ??
+          null,
+        verificationStatus:
+          typeof gstBilling?.verificationStatus === 'string'
+            ? gstBilling.verificationStatus
+            : order.customer.profile?.gstVerified
+              ? 'VERIFIED'
+              : null,
+      },
       invoiceId: order.invoice?.id ?? null,
       invoiceNumber: order.invoice?.invoiceNumber ?? null,
+      invoiceStatus: order.invoice?.status ?? null,
       manager: order.manager ?? order.hub?.users?.[0] ?? null,
       orderAgeHours: Math.round((ageMs / (1000 * 60 * 60)) * 10) / 10,
       deliveryOtpGenerated: Boolean(order.deliveryOtpGeneratedAt),

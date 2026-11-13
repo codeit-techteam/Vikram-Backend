@@ -24,6 +24,7 @@ import { VideoModule } from './modules/video/video.module';
 import { AuthModule } from './auth/auth.module';
 import { CustomerModule } from './modules/customer/customer.module';
 import { CustomerSitesModule } from './modules/customer-sites/customer-sites.module';
+import { GstModule } from './modules/gst/gst.module';
 import { WishlistModule } from './modules/wishlist/wishlist.module';
 import { CartModule } from './modules/cart/cart.module';
 import { CheckoutModule } from './modules/checkout/checkout.module';
@@ -77,6 +78,9 @@ import { PushModule } from './modules/push/push.module';
             'req.headers.authorization',
             'req.headers.cookie',
             'req.headers["x-razorpay-signature"]',
+            'req.headers["x-customer-id"]',
+            'SUREPASS_API_TOKEN',
+            '*.surepass.apiToken',
           ],
         },
       }),
@@ -102,6 +106,7 @@ import { PushModule } from './modules/push/push.module';
     AuthModule,
     CustomerModule,
     CustomerSitesModule,
+    GstModule,
     CustomerProfileModule,
     WishlistModule,
     CartModule,

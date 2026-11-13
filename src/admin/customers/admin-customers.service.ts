@@ -259,6 +259,10 @@ export class AdminCustomersService {
       where: { id, deletedAt: null },
       include: {
         profile: true,
+        gstAccounts: {
+          where: { isArchived: false },
+          orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }],
+        },
         addresses: { where: { deletedAt: null } },
         loyaltyAccount: {
           include: {
@@ -728,6 +732,7 @@ export class AdminCustomersService {
     profile: {
       companyName: string | null;
       gstNumber: string | null;
+      gstVerified?: boolean;
       businessType?: string | null;
     } | null;
     loyaltyAccount: {
@@ -747,6 +752,7 @@ export class AdminCustomersService {
       email: c.email,
       company: c.profile?.companyName ?? null,
       gst: c.profile?.gstNumber ?? null,
+      gstVerified: c.profile?.gstVerified ?? false,
       customerType: c.profile?.businessType ?? null,
       isVerified: c.isVerified ?? false,
       isMember: c.isMember ?? false,
@@ -796,6 +802,7 @@ export class AdminCustomersService {
       phone?: string | null;
     } | null;
     profile: unknown;
+    gstAccounts?: unknown[];
     addresses: unknown[];
     loyaltyAccount: unknown;
     orders: unknown[];
@@ -827,6 +834,7 @@ export class AdminCustomersService {
       assignedExecutivePhone: customer.assignedExecutive?.phone ?? null,
       assignedExecutiveEmail: customer.assignedExecutive?.email ?? null,
       profile: customer.profile,
+      gstAccounts: customer.gstAccounts ?? [],
       role: customer.role,
       addresses: customer.addresses,
       loyalty: customer.loyaltyAccount,

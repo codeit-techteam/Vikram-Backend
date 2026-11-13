@@ -256,6 +256,14 @@ enum InvoiceStatus {
   CANCELLED
 }
 
+enum GstVerificationStatus {
+  PENDING
+  VERIFIED
+  FAILED
+  INACTIVE
+  CANCELLED
+}
+
 enum SupportTicketReason {
   LATE_DELIVERY
   WRONG_PRODUCT
@@ -1311,6 +1319,8 @@ model Customer {
   executiveAssignmentHistory CustomerExecutiveAssignmentHistory[]
   deliveryBenefit    CustomerDeliveryBenefit?
   deliverySlotReservations DeliverySlotReservation[]
+  gstAccounts              CustomerGstAccount[]
+  gstVerificationAudits    GstVerificationAudit[]
 
   @@index([phone])
   @@index([roleId])
@@ -1325,6 +1335,63 @@ model Customer {
   @@index([registrationSource])
   @@index([createdAt])
   @@map("customers")
+}
+
+/// Customer-owned GST billing accounts (multi-account). Provider-verified fields
+/// are write-protected after verification; profile.gst* mirrors the default.
+model CustomerGstAccount {
+  id                       String                @id @default(uuid()) @db.Uuid
+  customerId               String                @map("customer_id") @db.Uuid
+  gstin                    String                @db.VarChar(15)
+  legalName                String                @map("legal_name") @db.VarChar(300)
+  tradeName                String?               @map("trade_name") @db.VarChar(300)
+  businessType             String?               @map("business_type") @db.VarChar(200)
+  taxpayerType             String?               @map("taxpayer_type") @db.VarChar(100)
+  registrationStatus       String?               @map("registration_status") @db.VarChar(60)
+  registrationDate         String?               @map("registration_date") @db.VarChar(40)
+  registeredAddress        String?               @map("registered_address") @db.VarChar(1000)
+  principalPlaceOfBusiness String?               @map("principal_place_of_business") @db.VarChar(1000)
+  state                    String?               @db.VarChar(100)
+  stateCode                String?               @map("state_code") @db.VarChar(2)
+  panNumber                String?               @map("pan_number") @db.VarChar(10)
+  verificationStatus       GstVerificationStatus @default(PENDING) @map("verification_status")
+  verifiedAt               DateTime?             @map("verified_at")
+  verificationProvider     String?               @map("verification_provider") @db.VarChar(40)
+  providerReference        String?               @map("provider_reference") @db.VarChar(120)
+  isDefault                Boolean               @default(false) @map("is_default")
+  isArchived               Boolean               @default(false) @map("is_archived")
+  archivedAt               DateTime?             @map("archived_at")
+  createdAt                DateTime              @default(now()) @map("created_at")
+  updatedAt                DateTime              @updatedAt @map("updated_at")
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  orders   Order[]  @relation("OrderGstAccount")
+
+  @@unique([customerId, gstin])
+  @@index([customerId, isArchived, isDefault])
+  @@index([gstin])
+  @@index([verificationStatus])
+  @@map("customer_gst_accounts")
+}
+
+/// Audit trail for GSTIN verification attempts (no secrets / full PII dumps).
+model GstVerificationAudit {
+  id                String   @id @default(uuid()) @db.Uuid
+  customerId        String   @map("customer_id") @db.Uuid
+  gstin             String   @db.VarChar(15)
+  success           Boolean
+  provider          String   @db.VarChar(40)
+  providerReference String?  @map("provider_reference") @db.VarChar(120)
+  registrationStatus String? @map("registration_status") @db.VarChar(60)
+  errorCode         String?  @map("error_code") @db.VarChar(80)
+  errorMessage      String?  @map("error_message") @db.VarChar(500)
+  createdAt         DateTime @default(now()) @map("created_at")
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([customerId, createdAt(sort: Desc)])
+  @@index([gstin, createdAt(sort: Desc)])
+  @@map("gst_verification_audits")
 }
 
 model CustomerProfile {
@@ -1882,6 +1949,11 @@ model Order {
   /// APP | CUSTOMER_EXECUTIVE | SUPER_ADMIN | HUB
   orderSource     String?       @map("order_source") @db.VarChar(40)
   createdByAdminId String?      @map("created_by_admin_id") @db.Uuid
+  /// When true, a verified GST account was attached for business invoicing.
+  gstInvoiceEnabled Boolean     @default(false) @map("gst_invoice_enabled")
+  gstAccountId      String?     @map("gst_account_id") @db.Uuid
+  /// Immutable GST billing snapshot at order time (survives account edits/archive).
+  gstBillingSnapshot Json?      @map("gst_billing_snapshot") @db.JsonB
   deletedAt       DateTime?     @map("deleted_at")
   createdAt       DateTime      @default(now()) @map("created_at")
   updatedAt       DateTime      @updatedAt @map("updated_at")
@@ -1893,6 +1965,7 @@ model Order {
   assignedDriver Driver?         @relation("OrderAssignedDriver", fields: [assignedDriverId], references: [id], onDelete: SetNull)
   assignedVehicle Vehicle?       @relation("OrderAssignedVehicle", fields: [assignedVehicleId], references: [id], onDelete: SetNull)
   assignedLoader HubUser?        @relation("OrderAssignedLoader", fields: [assignedLoaderId], references: [id], onDelete: SetNull)
+  gstAccount     CustomerGstAccount? @relation("OrderGstAccount", fields: [gstAccountId], references: [id], onDelete: SetNull)
   items          OrderItem[]
   timeline       OrderTimeline[]
   invoice        Invoice?
@@ -1929,6 +2002,7 @@ model Order {
   @@index([scheduledSlotId])
   @@index([scheduledDate])
   @@index([idempotencyKey])
+  @@index([gstAccountId])
   @@map("orders")
 }
 

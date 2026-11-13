@@ -319,6 +319,27 @@ class EnvironmentVariables {
   @IsNumber()
   @IsOptional()
   VOICE_TRANSCRIPTION_TIMEOUT_MS?: number;
+
+  @IsString()
+  @IsOptional()
+  SUREPASS_BASE_URL?: string;
+
+  @IsString()
+  @IsOptional()
+  SUREPASS_API_TOKEN?: string;
+
+  @IsString()
+  @IsOptional()
+  SUREPASS_CUSTOMER_ID?: string;
+
+  @IsString()
+  @IsOptional()
+  SUREPASS_GST_VERIFICATION_ENDPOINT?: string;
+
+  @Type(() => Number)
+  @IsNumber()
+  @IsOptional()
+  SUREPASS_TIMEOUT_MS?: number;
 }
 
 const NUMERIC_ENV_KEYS = [
@@ -336,6 +357,7 @@ const NUMERIC_ENV_KEYS = [
   'SCHEDULER_LOCK_DURATION_MS',
   'GOOGLE_MAPS_TIMEOUT_MS',
   'VOICE_TRANSCRIPTION_TIMEOUT_MS',
+  'SUREPASS_TIMEOUT_MS',
 ] as const;
 
 export function validate(config: Record<string, unknown>) {

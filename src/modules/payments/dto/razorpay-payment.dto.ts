@@ -101,6 +101,21 @@ export class CreateRazorpayOrderDto {
   @IsOptional()
   @IsEnum(RAZORPAY_CHECKOUT_METHODS)
   checkoutMethod?: RazorpayCheckoutMethod;
+
+  @ApiPropertyOptional({
+    description: 'When true, attach a verified GST account for business invoicing',
+  })
+  @IsOptional()
+  @IsBoolean()
+  gstInvoiceEnabled?: boolean;
+
+  @ApiPropertyOptional({
+    description: 'Customer GST account UUID (required when gstInvoiceEnabled)',
+    format: 'uuid',
+  })
+  @IsOptional()
+  @IsUUID()
+  gstAccountId?: string;
 }
 
 export class VerifyRazorpayPaymentDto {
