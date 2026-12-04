@@ -34,6 +34,20 @@ import { OtpService } from '../../auth/otp/otp.service';
 import { AuditService } from '../audit/audit.service';
 import type { AuthenticatedAdmin } from '../auth/admin-jwt.strategy';
 import { AdminBulkService } from '../bulk/admin-bulk.service';
+import {
+  ADMIN_PERMISSIONS,
+  assertAdminPermission,
+  hasAdminPermission,
+} from '../constants/admin-rbac.constants';
+import {
+  bulkListOrderBy,
+  whatsappEnquiryFilter,
+} from '../../modules/bulk/notifications/bulk-notification.filters';
+import {
+  presentNotification,
+  rollupWhatsappStatus,
+  type NotificationRow,
+} from '../../modules/bulk/notifications/bulk-notification.presenter';
 import { AdminCustomersService } from '../customers/admin-customers.service';
 import { AdminEmergencyService } from '../emergency/admin-emergency.service';
 import { AdminLoyaltyService } from '../loyalty/admin-loyalty.service';
@@ -132,6 +146,13 @@ export class CustomerExecutiveService {
 
   private isSuperAdmin(admin: AuthenticatedAdmin): boolean {
     return admin.role === AdminRole.SUPER_ADMIN;
+  }
+
+  private canViewWhatsappRecipients(admin: AuthenticatedAdmin): boolean {
+    return hasAdminPermission(
+      admin.role,
+      ADMIN_PERMISSIONS.WHATSAPP_RECIPIENTS_VIEW,
+    );
   }
 
   private assignedWhere(admin: AuthenticatedAdmin): Prisma.CustomerWhereInput {
@@ -1856,6 +1877,11 @@ export class CustomerExecutiveService {
     };
 
     if (query.status) where.status = query.status;
+    if (!query.status && query.statusGroup === 'quoted') {
+      where.status = { in: BULK_QUOTED_PIPELINE_STATUSES };
+    }
+    const notificationFilter = whatsappEnquiryFilter(query.whatsappStatus);
+    if (notificationFilter) where.notifications = notificationFilter;
     if (query.materialCategorySlug) {
       where.materialCategorySlug = query.materialCategorySlug;
     }
@@ -1922,7 +1948,7 @@ export class CustomerExecutiveService {
         where,
         skip,
         take: limit,
-        orderBy: { createdAt: 'desc' },
+        orderBy: bulkListOrderBy(query.sortBy, query.sortOrder),
         include: {
           customer: {
             select: {
@@ -1940,19 +1966,50 @@ export class CustomerExecutiveService {
           materialCategory: {
             select: { id: true, slug: true, name: true },
           },
+          notifications: {
+            where: { NOT: { failureCode: 'SUPERSEDED' } },
+            select: {
+              id: true,
+              channel: true,
+              recipient: true,
+              recipientNameSnapshot: true,
+              campaignName: true,
+              templateName: true,
+              status: true,
+              providerMessageId: true,
+              attemptCount: true,
+              lastAttemptAt: true,
+              acceptedAt: true,
+              deliveredAt: true,
+              readAt: true,
+              failureCode: true,
+              failureReason: true,
+              permanentFailure: true,
+              createdAt: true,
+              updatedAt: true,
+            },
+          },
         },
       }),
       this.prisma.bulkEnquiry.count({ where }),
     ]);
 
-    const data = rows.map((row) => ({
-      ...row,
-      expectedQuantity: decimalToNumber(row.expectedQuantity),
-      estimatedValue: optionalDecimalToNumber(row.estimatedValue),
-      quotedValue: optionalDecimalToNumber(row.quotedValue),
-      latitude: optionalDecimalToNumber(row.latitude),
-      longitude: optionalDecimalToNumber(row.longitude),
-    }));
+    const reveal = this.canViewWhatsappRecipients(admin);
+    const data = rows.map((row) => {
+      const notifications = (row.notifications ?? []) as NotificationRow[];
+      return {
+        ...row,
+        expectedQuantity: decimalToNumber(row.expectedQuantity),
+        estimatedValue: optionalDecimalToNumber(row.estimatedValue),
+        quotedValue: optionalDecimalToNumber(row.quotedValue),
+        latitude: optionalDecimalToNumber(row.latitude),
+        longitude: optionalDecimalToNumber(row.longitude),
+        whatsappStatus: rollupWhatsappStatus(notifications),
+        notifications: notifications.map((item) =>
+          presentNotification(item, reveal),
+        ),
+      };
+    });
 
     return {
       data,
@@ -1991,6 +2048,9 @@ export class CustomerExecutiveService {
       estimatedAgg,
       quotedAgg,
       convertedAgg,
+      total,
+      quoted,
+      notificationCounts,
     ] = await Promise.all([
       this.prisma.bulkEnquiry.count({
         where: { ...base, status: BulkEnquiryStatus.NEW },
@@ -2036,6 +2096,11 @@ export class CustomerExecutiveService {
         },
         _sum: { quotedValue: true, estimatedValue: true },
       }),
+      this.prisma.bulkEnquiry.count({ where: base }),
+      this.prisma.bulkEnquiry.count({
+        where: { ...base, status: { in: BULK_QUOTED_PIPELINE_STATUSES } },
+      }),
+      this.bulkService.notificationStats(base),
     ]);
 
     return {
@@ -2049,11 +2114,18 @@ export class CustomerExecutiveService {
       convertedValue:
         decimalToNumber(convertedAgg._sum.quotedValue) ||
         decimalToNumber(convertedAgg._sum.estimatedValue),
+      total,
+      quoted,
+      whatsappPending: notificationCounts.whatsappPending,
+      whatsappFailed: notificationCounts.whatsappFailed,
     };
   }
 
   async findBulkEnquiry(id: string, admin: AuthenticatedAdmin) {
-    const enquiry = await this.bulkService.findOne(id);
+    const enquiry = await this.bulkService.findOne(
+      id,
+      this.canViewWhatsappRecipients(admin),
+    );
     await this.assertBulkEnquiryAccess(
       {
         customerId: String(enquiry['customerId']),
@@ -2063,6 +2135,65 @@ export class CustomerExecutiveService {
       admin,
     );
     return enquiry;
+  }
+
+  async retryBulkNotification(
+    id: string,
+    notificationId: string,
+    admin: AuthenticatedAdmin,
+  ) {
+    assertAdminPermission(
+      admin.role,
+      ADMIN_PERMISSIONS.WHATSAPP_NOTIFICATIONS_RETRY,
+    );
+    await this.findBulkEnquiry(id, admin);
+    const data = await this.bulkService.retryNotification(
+      id,
+      notificationId,
+      this.canViewWhatsappRecipients(admin),
+    );
+    await this.auditService.log({
+      adminUserId: admin.id,
+      adminEmail: admin.email,
+      action: AuditAction.UPDATE,
+      resource: 'BulkEnquiryNotification',
+      resourceId: notificationId,
+      newValue: { enquiryId: id, retried: true },
+    });
+    return data;
+  }
+
+  async resendBulkNotification(
+    id: string,
+    notificationId: string,
+    confirm: boolean,
+    admin: AuthenticatedAdmin,
+  ) {
+    if (!confirm) {
+      throw new BadRequestException(
+        'Confirm the resend before sending another message',
+      );
+    }
+    assertAdminPermission(
+      admin.role,
+      ADMIN_PERMISSIONS.WHATSAPP_NOTIFICATIONS_RESEND,
+    );
+    await this.findBulkEnquiry(id, admin);
+    const data = await this.bulkService.resendNotification(
+      id,
+      notificationId,
+      this.canViewWhatsappRecipients(admin),
+      admin.id,
+    );
+    await this.auditService.log({
+      adminUserId: admin.id,
+      adminEmail: admin.email,
+      action: AuditAction.UPDATE,
+      resource: 'BulkEnquiryNotification',
+      resourceId: notificationId,
+      newValue: { enquiryId: id, resent: true, notificationId: data.id },
+    });
+    return data;
   }
 
   async updateBulkStatus(

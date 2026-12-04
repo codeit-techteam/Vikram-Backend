@@ -290,6 +290,30 @@ export default () => ({
     smtpPass: process.env.SMTP_PASS ?? '',
     smtpSecure: process.env.SMTP_SECURE === 'true',
   },
+  /**
+   * AiSensy WhatsApp API campaign. The key stays on the server.
+   * Sender number is the connected WhatsApp business account.
+   * Recipients are stored in whatsapp_notification_recipients and are not the sender.
+   */
+  aisensy: {
+    enabled: process.env.AISENSY_ENABLED === 'true',
+    apiKey: process.env.AISENSY_API_KEY ?? '',
+    endpoint:
+      process.env.AISENSY_API_ENDPOINT ??
+      'https://backend.aisensy.com/campaign/t1/api/v2',
+    campaignName:
+      process.env.AISENSY_CAMPAIGN_NAME ?? 'Bajriwala Bulk Enquiry Alert',
+    templateName:
+      process.env.AISENSY_TEMPLATE_NAME ?? 'bajriwala_bulk_enquiry_alert',
+    senderNumber: process.env.AISENSY_SENDER_NUMBER ?? '',
+    userName:
+      process.env.AISENSY_USER_NAME ?? 'Bajriwala Buildtech Private Limited',
+    source: process.env.AISENSY_SOURCE ?? 'bulk-procurement-app',
+    internalRecipients: process.env.AISENSY_INTERNAL_RECIPIENTS ?? '',
+    notifyEmails: process.env.BULK_PROCUREMENT_NOTIFY_EMAILS ?? '',
+    timeoutMs: parseInt(process.env.AISENSY_REQUEST_TIMEOUT_MS ?? '15000', 10),
+    webhookSecret: process.env.AISENSY_WEBHOOK_SECRET ?? '',
+  },
   firebase: resolveFirebaseConfig(),
   r2: {
     provider: process.env.MEDIA_PROVIDER ?? 'r2',

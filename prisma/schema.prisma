@@ -443,6 +443,34 @@ enum BulkPreferredContact {
   BOTH
 }
 
+enum BulkNotificationChannel {
+  WHATSAPP
+  EMAIL
+}
+
+enum BulkNotificationStatus {
+  PENDING
+  PROCESSING
+  ACCEPTED
+  SENT
+  DELIVERED
+  READ
+  FAILED
+  RETRYING
+}
+
+enum WhatsappNotificationType {
+  BULK_PROCUREMENT
+}
+
+enum WhatsappRecipientDepartment {
+  PROCUREMENT
+  ADMIN
+  OPERATIONS
+  MANAGEMENT
+  OTHER
+}
+
 enum BulkFollowUpStatus {
   PENDING
   COMPLETED
@@ -2573,6 +2601,8 @@ model BulkEnquiry {
   deliveryDate             DateTime?                @map("delivery_date") @db.Date
   preferredContact         BulkPreferredContact     @default(BOTH) @map("preferred_contact")
   status                   BulkEnquiryStatus        @default(NEW)
+  /// Client retry key. Null for enquiries created before idempotency.
+  idempotencyKey           String?                  @map("idempotency_key") @db.VarChar(120)
   assignedExecutiveId      String?                  @map("assigned_executive_id") @db.Uuid
   assignedExecutive        String?                  @map("assigned_executive") @db.VarChar(200)
   estimatedValue           Decimal?                 @map("estimated_value") @db.Decimal(14, 2)
@@ -2591,7 +2621,9 @@ model BulkEnquiry {
   followUps           BulkEnquiryFollowUp[]
   internalNotes       BulkEnquiryNote[]
   quotations          BulkEnquiryQuotation[]
+  notifications       BulkEnquiryNotification[]
 
+  @@unique([customerId, idempotencyKey])
   @@index([customerId])
   @@index([status])
   @@index([enquiryNumber])
@@ -2691,6 +2723,99 @@ model BulkEnquiryQuotation {
   @@map("bulk_enquiry_quotations")
 }
 
+/// Admin-managed WhatsApp destinations. The AiSensy sender number is separate.
+model WhatsappNotificationRecipient {
+  id                    String                        @id @default(uuid()) @db.Uuid
+  name                  String                        @db.VarChar(200)
+  phoneNumber           String                        @map("phone_number") @db.VarChar(30)
+  normalizedPhoneNumber String                        @map("normalized_phone_number") @db.VarChar(20)
+  countryCode           String                        @map("country_code") @db.VarChar(8)
+  department            WhatsappRecipientDepartment
+  notificationType      WhatsappNotificationType      @map("notification_type")
+  isActive              Boolean                       @default(true) @map("is_active")
+  description           String?                       @db.VarChar(500)
+  lastNotificationAt    DateTime?                     @map("last_notification_at")
+  createdById           String?                       @map("created_by") @db.Uuid
+  updatedById           String?                       @map("updated_by") @db.Uuid
+  createdAt             DateTime                      @default(now()) @map("created_at")
+  updatedAt             DateTime                      @updatedAt @map("updated_at")
+  deletedAt             DateTime?                     @map("deleted_at")
+
+  createdBy     AdminUser?                 @relation("WhatsappRecipientCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  updatedBy     AdminUser?                 @relation("WhatsappRecipientUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  notifications BulkEnquiryNotification[]
+
+  @@index([notificationType, isActive, deletedAt])
+  @@index([normalizedPhoneNumber])
+  @@index([deletedAt])
+  @@map("whatsapp_notification_recipients")
+}
+
+/// Durable outbox for internal bulk-enquiry alerts (WhatsApp + email).
+/// One row per recipient per send. Survives process restarts. API acceptance is not delivery.
+model BulkEnquiryNotification {
+  id                    String                   @id @default(uuid()) @db.Uuid
+  /// Null only for admin test sends, which are not customer enquiries.
+  enquiryId             String?                  @map("enquiry_id") @db.Uuid
+  recipientId           String?                  @map("recipient_id") @db.Uuid
+  channel               BulkNotificationChannel
+  /// Destination used for this send. Kept if the recipient number changes later.
+  recipient             String                   @db.VarChar(200)
+  recipientNameSnapshot String?                  @map("recipient_name_snapshot") @db.VarChar(200)
+  /// 0 for the original job. Authorised manual resends use the next sequence.
+  sequence              Int                      @default(0)
+  isTest                Boolean                  @default(false) @map("is_test")
+  campaignName          String?                  @map("campaign_name") @db.VarChar(200)
+  templateName          String?                  @map("template_name") @db.VarChar(200)
+  status                BulkNotificationStatus   @default(PENDING)
+  providerMessageId     String?                  @unique @map("provider_message_id") @db.VarChar(200)
+  templateParams        Json?                    @map("template_params") @db.JsonB
+  attemptCount          Int                      @default(0) @map("attempt_count")
+  maxAttempts           Int                      @default(5) @map("max_attempts")
+  nextAttemptAt         DateTime                 @default(now()) @map("next_attempt_at")
+  lastAttemptAt         DateTime?                @map("last_attempt_at")
+  acceptedAt            DateTime?                @map("accepted_at")
+  deliveredAt           DateTime?                @map("delivered_at")
+  readAt                DateTime?                @map("read_at")
+  failureCode           String?                  @map("failure_code") @db.VarChar(80)
+  failureReason         String?                  @map("failure_reason") @db.VarChar(500)
+  permanentFailure      Boolean                  @default(false) @map("permanent_failure")
+  responseSummary       Json?                    @map("response_summary") @db.JsonB
+  triggeredByAdminId    String?                  @map("triggered_by_admin_id") @db.Uuid
+  createdAt             DateTime                 @default(now()) @map("created_at")
+  updatedAt             DateTime                 @updatedAt @map("updated_at")
+
+  enquiry         BulkEnquiry?                  @relation(fields: [enquiryId], references: [id], onDelete: Cascade)
+  recipientRecord WhatsappNotificationRecipient? @relation(fields: [recipientId], references: [id], onDelete: SetNull)
+  triggeredBy     AdminUser?                    @relation("BulkNotificationTriggeredBy", fields: [triggeredByAdminId], references: [id], onDelete: SetNull)
+  attempts        BulkEnquiryNotificationAttempt[]
+
+  @@unique([enquiryId, channel, recipient, sequence])
+  @@index([status, nextAttemptAt])
+  @@index([enquiryId, channel])
+  @@index([providerMessageId])
+  @@index([recipientId])
+  @@index([isTest, createdAt])
+  @@map("bulk_enquiry_notifications")
+}
+
+model BulkEnquiryNotificationAttempt {
+  id                String   @id @default(uuid()) @db.Uuid
+  notificationId    String   @map("notification_id") @db.Uuid
+  attemptNumber     Int      @map("attempt_number")
+  outcome           String   @db.VarChar(40)
+  httpStatus        Int?     @map("http_status")
+  providerMessageId String?  @map("provider_message_id") @db.VarChar(200)
+  errorCode         String?  @map("error_code") @db.VarChar(80)
+  errorMessage      String?  @map("error_message") @db.VarChar(500)
+  createdAt         DateTime @default(now()) @map("created_at")
+
+  notification BulkEnquiryNotification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+
+  @@index([notificationId, createdAt(sort: Desc)])
+  @@map("bulk_enquiry_notification_attempts")
+}
+
 // ─── Material Expert Callbacks ───────────────────────────────────────────────
 
 model ExpertCallbackRequest {
@@ -2782,6 +2907,9 @@ model AdminUser {
   bulkEnquiryNotes          BulkEnquiryNote[]       @relation("BulkEnquiryNoteCreator")
   bulkEnquiryQuotations     BulkEnquiryQuotation[]  @relation("BulkEnquiryQuotationCreator")
   assignedExpertCallbacks   ExpertCallbackRequest[] @relation("ExpertCallbackAssignedExecutive")
+  whatsappRecipientsCreated WhatsappNotificationRecipient[] @relation("WhatsappRecipientCreatedBy")
+  whatsappRecipientsUpdated WhatsappNotificationRecipient[] @relation("WhatsappRecipientUpdatedBy")
+  triggeredBulkNotifications BulkEnquiryNotification[] @relation("BulkNotificationTriggeredBy")
   assignedHub               Hub?                    @relation("AdminUserAssignedHub", fields: [assignedHubId], references: [id], onDelete: SetNull)
   createdPushCampaigns      PushCampaign[]          @relation("PushCampaignCreatedBy")
   deviceTokens              AdminDeviceToken[]

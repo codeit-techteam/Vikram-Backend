@@ -2,6 +2,8 @@
  * Admin RBAC — 3 roles only: SUPER_ADMIN, WAREHOUSE_MANAGER, CUSTOMER_EXECUTIVE
  */
 
+import { ForbiddenException } from '@nestjs/common';
+
 export const ADMIN_ROLES = {
   SUPER_ADMIN: 'SUPER_ADMIN',
   WAREHOUSE_MANAGER: 'WAREHOUSE_MANAGER',
@@ -48,6 +50,13 @@ export const ADMIN_PERMISSIONS = {
   USERS_MANAGE: 'users:manage',
   NOTIFICATIONS_VIEW: 'notifications:view',
   NOTIFICATIONS_MANAGE: 'notifications:manage',
+  WHATSAPP_RECIPIENTS_VIEW: 'whatsapp.recipients.view',
+  WHATSAPP_RECIPIENTS_CREATE: 'whatsapp.recipients.create',
+  WHATSAPP_RECIPIENTS_UPDATE: 'whatsapp.recipients.update',
+  WHATSAPP_RECIPIENTS_DELETE: 'whatsapp.recipients.delete',
+  WHATSAPP_NOTIFICATIONS_TEST: 'whatsapp.notifications.test',
+  WHATSAPP_NOTIFICATIONS_RETRY: 'whatsapp.notifications.retry',
+  WHATSAPP_NOTIFICATIONS_RESEND: 'whatsapp.notifications.resend',
   CUSTOMER_EXECUTIVE_VIEW: 'customer_executive:view',
   CUSTOMER_EXECUTIVE_MANAGE: 'customer_executive:manage',
   SUPPORT_VIEW: 'support:view',
@@ -93,6 +102,7 @@ export const ROLE_PERMISSIONS: Record<AdminRoleValue, AdminPermission[]> = {
     ADMIN_PERMISSIONS.SUPPORT_VIEW,
     ADMIN_PERMISSIONS.SUPPORT_MANAGE,
     ADMIN_PERMISSIONS.NOTIFICATIONS_VIEW,
+    ADMIN_PERMISSIONS.WHATSAPP_NOTIFICATIONS_RETRY,
   ],
 };
 
@@ -194,4 +204,15 @@ export function hasAdminPermission(
 ): boolean {
   if (role === ADMIN_ROLES.SUPER_ADMIN) return true;
   return getPermissionsForRole(role).includes(permission);
+}
+
+export function assertAdminPermission(
+  role: string,
+  permission: AdminPermission,
+): void {
+  if (!hasAdminPermission(role, permission)) {
+    throw new ForbiddenException(
+      'You do not have permission to perform this action',
+    );
+  }
 }

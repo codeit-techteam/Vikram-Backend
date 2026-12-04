@@ -423,6 +423,15 @@ export class BulkEnquiryResponseDto {
 
   @ApiProperty()
   updatedAt!: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Internal alert dispatch. CONFIG_INCOMPLETE means the enquiry was saved but WhatsApp or email is not configured. This is not delivery confirmation.',
+  })
+  notificationDispatch?: {
+    whatsapp: 'PENDING' | 'CONFIG_INCOMPLETE';
+    email: 'PENDING' | 'CONFIG_INCOMPLETE';
+  };
 }
 
 export class BulkEnquiryListResponseDto {

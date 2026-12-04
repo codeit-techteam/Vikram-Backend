@@ -124,6 +124,41 @@ services:
       - key: SUREPASS_TIMEOUT_MS
         scope: RUN_TIME
         value: "15000"
+      # AiSensy WhatsApp — set AISENSY_API_KEY / AISENSY_WEBHOOK_SECRET in App Platform
+      # secrets dashboard. Never commit real keys. Recipients are managed in Admin DB.
+      - key: AISENSY_ENABLED
+        scope: RUN_TIME
+        value: "false"
+      - key: AISENSY_API_KEY
+        scope: RUN_TIME
+        type: SECRET
+      - key: AISENSY_API_ENDPOINT
+        scope: RUN_TIME
+        value: "https://backend.aisensy.com/campaign/t1/api/v2"
+      - key: AISENSY_CAMPAIGN_NAME
+        scope: RUN_TIME
+        value: "Bajriwala Bulk Enquiry Alert"
+      - key: AISENSY_TEMPLATE_NAME
+        scope: RUN_TIME
+        value: "bajriwala_bulk_enquiry_alert"
+      - key: AISENSY_SENDER_NUMBER
+        scope: RUN_TIME
+        value: "919211899956"
+      - key: AISENSY_USER_NAME
+        scope: RUN_TIME
+        value: "Bajriwala Buildtech Private Limited"
+      - key: AISENSY_SOURCE
+        scope: RUN_TIME
+        value: "bulk-procurement-app"
+      - key: AISENSY_REQUEST_TIMEOUT_MS
+        scope: RUN_TIME
+        value: "15000"
+      - key: AISENSY_WEBHOOK_SECRET
+        scope: RUN_TIME
+        type: SECRET
+      - key: BULK_PROCUREMENT_NOTIFY_EMAILS
+        scope: RUN_TIME
+        type: SECRET
 databases:
   - name: db-pgsql-blr1-63888
     engine: PG

@@ -3,6 +3,7 @@ import { Type } from 'class-transformer';
 import {
   IsDateString,
   IsEnum,
+  IsIn,
   IsInt,
   IsNumber,
   IsOptional,
@@ -78,6 +79,26 @@ export class BulkQueryDto {
   @IsOptional()
   @IsDateString()
   dateTo?: string;
+
+  @ApiPropertyOptional({ enum: ['pending', 'failed'] })
+  @IsOptional()
+  @IsIn(['pending', 'failed'])
+  whatsappStatus?: 'pending' | 'failed';
+
+  @ApiPropertyOptional({ enum: ['quoted'] })
+  @IsOptional()
+  @IsIn(['quoted'])
+  statusGroup?: 'quoted';
+
+  @ApiPropertyOptional({ enum: ['createdAt', 'enquiryNumber', 'status'] })
+  @IsOptional()
+  @IsIn(['createdAt', 'enquiryNumber', 'status'])
+  sortBy?: 'createdAt' | 'enquiryNumber' | 'status';
+
+  @ApiPropertyOptional({ enum: ['asc', 'desc'] })
+  @IsOptional()
+  @IsIn(['asc', 'desc'])
+  sortOrder?: 'asc' | 'desc';
 }
 
 export class UpdateBulkStatusDto {

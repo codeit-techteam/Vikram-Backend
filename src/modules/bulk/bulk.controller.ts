@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   HttpCode,
   HttpStatus,
   Param,
@@ -82,12 +83,15 @@ export class BulkController {
   async create(
     @CurrentUser() user: AuthenticatedCustomer,
     @Body() dto: CreateBulkEnquiryDto,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ): Promise<{
     success: boolean;
     message: string;
     data: BulkEnquiryResponseDto;
   }> {
-    const data = await this.bulkService.createEnquiry(user.id, dto);
+    const data = await this.bulkService.createEnquiry(user.id, dto, {
+      idempotencyKey,
+    });
     return {
       success: true,
       message: 'Bulk enquiry submitted successfully',

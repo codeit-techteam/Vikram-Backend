@@ -1,5 +1,7 @@
 import {
   BadRequestException,
+  HttpException,
+  HttpStatus,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -39,6 +41,8 @@ import {
   BulkFormConfigDto,
   CreateBulkEnquiryDto,
 } from './dto/bulk.dto';
+import { BulkNotificationService } from './notifications/bulk-notification.service';
+import type { NotificationDispatchSummary } from './notifications/bulk-notification.service';
 
 type CategoryRow = {
   id: string;
@@ -60,6 +64,7 @@ export class BulkService {
     private readonly prisma: PrismaService,
     private readonly cache: CacheService,
     private readonly notificationService: NotificationService,
+    private readonly bulkNotifications: BulkNotificationService,
   ) {}
 
   async getFormConfig(): Promise<BulkFormConfigDto> {
@@ -123,7 +128,31 @@ export class BulkService {
   async createEnquiry(
     customerId: string,
     dto: CreateBulkEnquiryDto,
+    options?: { idempotencyKey?: string | null },
   ): Promise<BulkEnquiryResponseDto> {
+    const idempotencyKey =
+      options?.idempotencyKey?.trim().slice(0, 120) || null;
+    if (idempotencyKey) {
+      const replay = await this.findIdempotentEnquiry(
+        customerId,
+        idempotencyKey,
+      );
+      if (replay) return replay;
+    }
+
+    const recent = await this.prisma.bulkEnquiry.count({
+      where: {
+        customerId,
+        createdAt: { gte: new Date(Date.now() - 10 * 60 * 1000) },
+      },
+    });
+    if (recent >= 5) {
+      throw new HttpException(
+        'Too many bulk enquiries. Please wait a few minutes and try again.',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+
     const customer = await this.prisma.customer.findFirst({
       where: { id: customerId, deletedAt: null },
       include: {
@@ -201,13 +230,17 @@ export class BulkService {
       ? BulkEnquiryStatus.ASSIGNED
       : BulkEnquiryStatus.NEW;
 
-    const enquiry = await this.prisma.$transaction(async (tx) => {
+    let enquiry: EnquiryWithRelations;
+    let notificationDispatch: NotificationDispatchSummary;
+    try {
+      const createdResult = await this.prisma.$transaction(async (tx) => {
       const enquiryNumber = await this.nextEnquiryNumber(tx);
 
       const created = await tx.bulkEnquiry.create({
         data: {
           enquiryNumber,
           customerId,
+          idempotencyKey,
           customerNameSnapshot: customer.fullName ?? null,
           customerPhoneSnapshot: contactPhone,
           customerEmailSnapshot: contactEmail,
@@ -294,8 +327,45 @@ export class BulkService {
         },
       });
 
-      return created;
+      const dispatch = await this.bulkNotifications.enqueueForEnquiry(tx, {
+        id: created.id,
+        enquiryNumber: created.enquiryNumber,
+        customerName: created.customerNameSnapshot,
+        customerPhone: created.customerPhoneSnapshot,
+        customerEmail: created.customerEmailSnapshot,
+        companyName: created.companyName,
+        materialCategoriesJson: created.materialCategoriesJson,
+        materialCategoryName: created.materialCategoryName,
+        expectedQuantity: created.expectedQuantity,
+        expectedUnit: created.expectedUnit,
+        location: created.location,
+        addressLine: created.addressLine,
+        city: created.city,
+        state: created.state,
+        pincode: created.pincode,
+        deliveryRequirement: created.deliveryRequirement,
+        preferredContact: created.preferredContact,
+        additionalNotes: created.additionalNotes,
+        createdAt: created.createdAt,
+      });
+      return { created, dispatch };
     });
+      enquiry = createdResult.created;
+      notificationDispatch = createdResult.dispatch;
+    } catch (error) {
+      if (
+        idempotencyKey &&
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        const replay = await this.findIdempotentEnquiry(
+          customerId,
+          idempotencyKey,
+        );
+        if (replay) return replay;
+      }
+      throw error;
+    }
 
     await this.cache.del(CACHE_KEYS.BULK(customerId));
 
@@ -313,7 +383,53 @@ export class BulkService {
       // Non-fatal: enquiry already created
     }
 
-    return this.mapCustomerEnquiry(enquiry);
+    void this.bulkNotifications.processDue().catch(() => undefined);
+
+    return {
+      ...this.mapCustomerEnquiry(enquiry),
+      notificationDispatch,
+    };
+  }
+
+  private async findIdempotentEnquiry(
+    customerId: string,
+    idempotencyKey: string,
+  ): Promise<BulkEnquiryResponseDto | null> {
+    const existing = await this.prisma.bulkEnquiry.findFirst({
+      where: { customerId, idempotencyKey },
+      include: {
+        assignedExecutiveUser: {
+          select: { id: true, fullName: true },
+        },
+        quotations: {
+          where: {
+            status: {
+              in: [BulkQuotationStatus.SENT, BulkQuotationStatus.ACCEPTED],
+            },
+          },
+          orderBy: { createdAt: 'desc' },
+        },
+        notifications: {
+          select: { channel: true, status: true, failureCode: true },
+        },
+      },
+    });
+    if (!existing) return null;
+    const whatsapp = existing.notifications.filter(
+      (row) => row.channel === 'WHATSAPP',
+    );
+    const email = existing.notifications.filter((row) => row.channel === 'EMAIL');
+    return {
+      ...this.mapCustomerEnquiry(existing),
+      notificationDispatch: {
+        whatsapp: whatsapp.some((row) => row.failureCode === 'CONFIG_INCOMPLETE')
+          ? 'CONFIG_INCOMPLETE'
+          : 'PENDING',
+        email: email.some((row) => row.failureCode === 'CONFIG_INCOMPLETE')
+          ? 'CONFIG_INCOMPLETE'
+          : 'PENDING',
+      },
+    };
   }
 
   async listEnquiries(

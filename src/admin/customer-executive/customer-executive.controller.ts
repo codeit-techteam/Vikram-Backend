@@ -24,6 +24,7 @@ import type { AuthenticatedAdmin } from '../auth/admin-jwt.strategy';
 import { AdminJwtAuthGuard } from '../guards/admin-jwt-auth.guard';
 import { AdminRolesGuard } from '../guards/admin-roles.guard';
 import { CustomerExecutiveService } from './customer-executive.service';
+import { ConfirmNotificationActionDto } from '../whatsapp/dto/admin-whatsapp.dto';
 import {
   CeBulkAssignDto,
   CeBulkConvertDto,
@@ -416,6 +417,42 @@ export class CustomerExecutiveController {
   ) {
     const data = await this.ceService.addBulkNote(id, dto, admin);
     return { success: true, message: 'Note added', data };
+  }
+
+  @Post('bulk/:id/notifications/:notificationId/retry')
+  @ApiOperation({
+    summary: 'Retry a failed bulk enquiry WhatsApp or email notification',
+  })
+  async retryBulkNotification(
+    @Param('id') id: string,
+    @Param('notificationId') notificationId: string,
+    @CurrentAdmin() admin: AuthenticatedAdmin,
+  ) {
+    const data = await this.ceService.retryBulkNotification(
+      id,
+      notificationId,
+      admin,
+    );
+    return { success: true, message: 'Notification retry queued', data };
+  }
+
+  @Post('bulk/:id/notifications/:notificationId/resend')
+  @ApiOperation({
+    summary: 'Resend a provider-accepted bulk enquiry notification',
+  })
+  async resendBulkNotification(
+    @Param('id') id: string,
+    @Param('notificationId') notificationId: string,
+    @Body() dto: ConfirmNotificationActionDto,
+    @CurrentAdmin() admin: AuthenticatedAdmin,
+  ) {
+    const data = await this.ceService.resendBulkNotification(
+      id,
+      notificationId,
+      dto.confirm,
+      admin,
+    );
+    return { success: true, message: 'Notification resend queued', data };
   }
 
   @Post('bulk/:id/quotations')

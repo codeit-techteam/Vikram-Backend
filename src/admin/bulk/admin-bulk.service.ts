@@ -17,6 +17,17 @@ import {
 import { PrismaService } from '../../common/database/prisma.service';
 import { formatOrderNumber } from '../../common/shopping/pricing.util';
 import { NotificationService } from '../../modules/notification/notification.service';
+import { BulkNotificationService } from '../../modules/bulk/notifications/bulk-notification.service';
+import {
+  bulkListOrderBy,
+  whatsappEnquiryFilter,
+} from '../../modules/bulk/notifications/bulk-notification.filters';
+import {
+  presentNotification,
+  rollupWhatsappStatus,
+  type NotificationRow,
+} from '../../modules/bulk/notifications/bulk-notification.presenter';
+import { assertBulkStatusTransition } from '../../modules/bulk/notifications/bulk-status.transitions';
 import {
   BULK_CANCELLED_STATUSES,
   BULK_COMPLETED_STATUSES,
@@ -71,6 +82,11 @@ const enquiryDetailInclude = {
   followUps: { orderBy: { followUpAt: 'asc' as const } },
   internalNotes: { orderBy: { createdAt: 'desc' as const } },
   quotations: { orderBy: { createdAt: 'desc' as const } },
+  notifications: {
+    where: { NOT: { failureCode: 'SUPERSEDED' } },
+    include: { attempts: { orderBy: { createdAt: 'desc' as const } } },
+    orderBy: { createdAt: 'asc' as const },
+  },
 } satisfies Prisma.BulkEnquiryInclude;
 
 @Injectable()
@@ -78,9 +94,10 @@ export class AdminBulkService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly notificationService: NotificationService,
+    private readonly bulkNotifications: BulkNotificationService,
   ) {}
 
-  async findAll(query: BulkQueryDto) {
+  async findAll(query: BulkQueryDto, revealRecipients = false) {
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
     const skip = (page - 1) * limit;
@@ -91,7 +108,7 @@ export class AdminBulkService {
         where,
         skip,
         take: limit,
-        orderBy: { createdAt: 'desc' },
+        orderBy: bulkListOrderBy(query.sortBy, query.sortOrder),
         include: {
           customer: {
             select: {
@@ -109,13 +126,38 @@ export class AdminBulkService {
           materialCategory: {
             select: { id: true, slug: true, name: true },
           },
+          notifications: {
+            where: { NOT: { failureCode: 'SUPERSEDED' } },
+            select: {
+              id: true,
+              channel: true,
+              recipient: true,
+              recipientNameSnapshot: true,
+              status: true,
+              failureCode: true,
+              failureReason: true,
+              providerMessageId: true,
+              campaignName: true,
+              templateName: true,
+              lastAttemptAt: true,
+              createdAt: true,
+              updatedAt: true,
+              attemptCount: true,
+              permanentFailure: true,
+              acceptedAt: true,
+              deliveredAt: true,
+              readAt: true,
+            },
+          },
         },
       }),
       this.prisma.bulkEnquiry.count({ where }),
     ]);
 
     return {
-      data: rows.map((row) => this.serializeEnquiry(row)),
+      data: rows.map((row) =>
+        this.serializeEnquiry(row, revealRecipients),
+      ),
       meta: {
         page,
         limit,
@@ -149,6 +191,9 @@ export class AdminBulkService {
       estimatedAgg,
       quotedAgg,
       convertedAgg,
+      total,
+      quoted,
+      notificationCounts,
     ] = await Promise.all([
       this.prisma.bulkEnquiry.count({
         where: { ...base, status: BulkEnquiryStatus.NEW },
@@ -194,6 +239,11 @@ export class AdminBulkService {
         },
         _sum: { quotedValue: true, estimatedValue: true },
       }),
+      this.prisma.bulkEnquiry.count({ where: base }),
+      this.prisma.bulkEnquiry.count({
+        where: { ...base, status: { in: BULK_QUOTED_PIPELINE_STATUSES } },
+      }),
+      this.bulkNotifications.notificationStats(base),
     ]);
 
     const convertedValue =
@@ -209,16 +259,20 @@ export class AdminBulkService {
       estimatedPipeline: decimalToNumber(estimatedAgg._sum.estimatedValue),
       quotedPipeline: decimalToNumber(quotedAgg._sum.quotedValue),
       convertedValue,
+      total,
+      quoted,
+      whatsappPending: notificationCounts.whatsappPending,
+      whatsappFailed: notificationCounts.whatsappFailed,
     };
   }
 
-  async findOne(id: string) {
+  async findOne(id: string, revealRecipients = false) {
     const enquiry = await this.prisma.bulkEnquiry.findUnique({
       where: { id },
       include: enquiryDetailInclude,
     });
     if (!enquiry) throw new NotFoundException('Bulk enquiry not found');
-    return this.serializeEnquiry(enquiry);
+    return this.serializeEnquiry(enquiry, revealRecipients);
   }
 
   async assignExecutive(
@@ -278,6 +332,9 @@ export class AdminBulkService {
     admin?: AuthenticatedAdmin,
   ) {
     const existing = await this.findOneRaw(id);
+    if (existing.status !== dto.status) {
+      assertBulkStatusTransition(existing.status, dto.status);
+    }
     const updated = await this.prisma.bulkEnquiry.update({
       where: { id },
       data: {
@@ -948,6 +1005,11 @@ export class AdminBulkService {
     const where: Prisma.BulkEnquiryWhereInput = {};
 
     if (query.status) where.status = query.status;
+    if (!query.status && query.statusGroup === 'quoted') {
+      where.status = { in: BULK_QUOTED_PIPELINE_STATUSES };
+    }
+    const notificationFilter = whatsappEnquiryFilter(query.whatsappStatus);
+    if (notificationFilter) where.notifications = notificationFilter;
     if (query.materialCategorySlug) {
       where.materialCategorySlug = query.materialCategorySlug;
     }
@@ -1106,6 +1168,7 @@ export class AdminBulkService {
 
   private serializeEnquiry(
     enquiry: Record<string, unknown>,
+    revealRecipients = false,
   ): Record<string, unknown> {
     const base: Record<string, unknown> = {
       ...enquiry,
@@ -1160,6 +1223,79 @@ export class AdminBulkService {
       };
     }
 
+    if (Array.isArray(enquiry.notifications)) {
+      const rows = (enquiry.notifications as NotificationRow[]).map((row) => ({
+        ...row,
+        createdAt:
+          row.createdAt instanceof Date
+            ? row.createdAt
+            : new Date(String(row.createdAt)),
+        updatedAt:
+          row.updatedAt instanceof Date
+            ? row.updatedAt
+            : new Date(String(row.updatedAt)),
+        lastAttemptAt:
+          row.lastAttemptAt instanceof Date || row.lastAttemptAt == null
+            ? row.lastAttemptAt
+            : new Date(String(row.lastAttemptAt)),
+        acceptedAt:
+          row.acceptedAt instanceof Date || row.acceptedAt == null
+            ? row.acceptedAt
+            : new Date(String(row.acceptedAt)),
+        deliveredAt:
+          row.deliveredAt instanceof Date || row.deliveredAt == null
+            ? row.deliveredAt
+            : new Date(String(row.deliveredAt)),
+        readAt:
+          row.readAt instanceof Date || row.readAt == null
+            ? row.readAt
+            : new Date(String(row.readAt)),
+        attempts: (row.attempts ?? []).map((attempt) => ({
+          ...attempt,
+          createdAt:
+            attempt.createdAt instanceof Date
+              ? attempt.createdAt
+              : new Date(String(attempt.createdAt)),
+        })),
+      }));
+      base.whatsappStatus = rollupWhatsappStatus(rows);
+      base.notifications = rows.map((row) =>
+        presentNotification(row, revealRecipients),
+      );
+    }
+
     return base;
+  }
+
+  async retryNotification(
+    enquiryId: string,
+    notificationId: string,
+    revealRecipients = false,
+  ) {
+    await this.findOneRaw(enquiryId);
+    return this.bulkNotifications.retry(
+      enquiryId,
+      notificationId,
+      revealRecipients,
+    );
+  }
+
+  async resendNotification(
+    enquiryId: string,
+    notificationId: string,
+    revealRecipients: boolean,
+    adminId: string,
+  ) {
+    await this.findOneRaw(enquiryId);
+    return this.bulkNotifications.resend(
+      enquiryId,
+      notificationId,
+      revealRecipients,
+      adminId,
+    );
+  }
+
+  notificationStats(where: Prisma.BulkEnquiryWhereInput) {
+    return this.bulkNotifications.notificationStats(where);
   }
 }

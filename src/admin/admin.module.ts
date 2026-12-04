@@ -152,6 +152,9 @@ import { AdminLogisticsController } from './logistics/admin-logistics.controller
 import { AdminLogisticsService } from './logistics/admin-logistics.service';
 import { AdminDeliveryPricingController } from './delivery-pricing/admin-delivery-pricing.controller';
 import { AdminDeliveryScheduleController } from './delivery-schedule/admin-delivery-schedule.controller';
+import { AdminWhatsappController } from './whatsapp/admin-whatsapp.controller';
+import { AdminWhatsappService } from './whatsapp/admin-whatsapp.service';
+import { AdminPermissionsGuard } from './guards/admin-permissions.guard';
 
 // Shared modules
 import { RedisModule } from '../common/database/redis.module';
@@ -165,6 +168,7 @@ import { InvoiceModule } from '../modules/invoice/invoice.module';
 import { HubModule } from '../hub/hub.module';
 import { LoyaltyModule } from '../modules/loyalty/loyalty.module';
 import { DeliveryModule } from '../modules/delivery/delivery.module';
+import { BulkModule } from '../modules/bulk/bulk.module';
 
 @Module({
   imports: [
@@ -180,6 +184,7 @@ import { DeliveryModule } from '../modules/delivery/delivery.module';
     HubModule,
     LoyaltyModule,
     DeliveryModule,
+    BulkModule,
     RequisitionsModule,
     VehiclesModule,
     DriversModule,
@@ -237,11 +242,13 @@ import { DeliveryModule } from '../modules/delivery/delivery.module';
     AdminLogisticsController,
     AdminDeliveryPricingController,
     AdminDeliveryScheduleController,
+    AdminWhatsappController,
   ],
   providers: [
     AdminJwtStrategy,
     AdminJwtAuthGuard,
     AdminRolesGuard,
+    AdminPermissionsGuard,
     AdminAuthService,
     AdminSessionService,
     AuditService,
@@ -278,6 +285,7 @@ import { DeliveryModule } from '../modules/delivery/delivery.module';
     AdminSupportService,
     AdminWarehouseService,
     AdminLogisticsService,
+    AdminWhatsappService,
   ],
   exports: [AuditService],
 })

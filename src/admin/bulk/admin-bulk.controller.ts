@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Get,
@@ -14,7 +15,7 @@ import { SWAGGER_BEARER_AUTH } from '../../common/constants/swagger.constants';
 import { AdminJwtAuthGuard } from '../guards/admin-jwt-auth.guard';
 import { AdminRolesGuard } from '../guards/admin-roles.guard';
 import { AdminRoles } from '../decorators/admin-roles.decorator';
-import { ROLE_GROUPS } from '../constants/admin-rbac.constants';
+import { ROLE_GROUPS, ADMIN_PERMISSIONS, assertAdminPermission, hasAdminPermission } from '../constants/admin-rbac.constants';
 import { AdminBulkService } from './admin-bulk.service';
 import {
   AddBulkFollowUpDto,
@@ -28,6 +29,7 @@ import {
   UpdateBulkQuotationStatusDto,
   UpdateBulkStatusDto,
 } from './dto/admin-bulk.dto';
+import { ConfirmNotificationActionDto } from '../whatsapp/dto/admin-whatsapp.dto';
 import { CurrentAdmin } from '../decorators/current-admin.decorator';
 import type { AuthenticatedAdmin } from '../auth/admin-jwt.strategy';
 import { AuditService } from '../audit/audit.service';
@@ -45,8 +47,15 @@ export class AdminBulkController {
   @Get()
   @AdminRoles(...ROLE_GROUPS.CUSTOMER_EXECUTIVE)
   @ApiOperation({ summary: 'List bulk procurement enquiries' })
-  async findAll(@Query() query: BulkQueryDto) {
-    const data = await this.bulkService.findAll(query);
+  async findAll(
+    @Query() query: BulkQueryDto,
+    @CurrentAdmin() admin: AuthenticatedAdmin,
+  ) {
+    const reveal = hasAdminPermission(
+      admin.role,
+      ADMIN_PERMISSIONS.WHATSAPP_RECIPIENTS_VIEW,
+    );
+    const data = await this.bulkService.findAll(query, reveal);
     return { success: true, message: 'Bulk enquiries fetched', data };
   }
 
@@ -61,9 +70,87 @@ export class AdminBulkController {
   @Get(':id')
   @AdminRoles(...ROLE_GROUPS.CUSTOMER_EXECUTIVE)
   @ApiOperation({ summary: 'Get bulk enquiry details' })
-  async findOne(@Param('id', ParseUUIDPipe) id: string) {
-    const data = await this.bulkService.findOne(id);
+  async findOne(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentAdmin() admin: AuthenticatedAdmin,
+  ) {
+    const reveal = hasAdminPermission(
+      admin.role,
+      ADMIN_PERMISSIONS.WHATSAPP_RECIPIENTS_VIEW,
+    );
+    const data = await this.bulkService.findOne(id, reveal);
     return { success: true, message: 'Bulk enquiry fetched', data };
+  }
+
+  @Post(':id/notifications/:notificationId/retry')
+  @AdminRoles(...ROLE_GROUPS.CUSTOMER_EXECUTIVE)
+  @ApiOperation({
+    summary: 'Retry a failed bulk enquiry notification when it is safe',
+  })
+  async retryNotification(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('notificationId', ParseUUIDPipe) notificationId: string,
+    @CurrentAdmin() admin: AuthenticatedAdmin,
+  ) {
+    assertAdminPermission(
+      admin.role,
+      ADMIN_PERMISSIONS.WHATSAPP_NOTIFICATIONS_RETRY,
+    );
+    const reveal = hasAdminPermission(
+      admin.role,
+      ADMIN_PERMISSIONS.WHATSAPP_RECIPIENTS_VIEW,
+    );
+    const data = await this.bulkService.retryNotification(
+      id,
+      notificationId,
+      reveal,
+    );
+    await this.auditService.log({
+      adminUserId: admin.id,
+      adminEmail: admin.email,
+      action: 'UPDATE',
+      resource: 'BulkEnquiryNotification',
+      resourceId: notificationId,
+      newValue: { enquiryId: id, retried: true },
+    });
+    return { success: true, message: 'Notification retry queued', data };
+  }
+
+  @Post(':id/notifications/:notificationId/resend')
+  @AdminRoles(...ROLE_GROUPS.SUPER_ADMIN_ONLY)
+  @ApiOperation({
+    summary: 'Resend a provider-accepted bulk enquiry notification',
+  })
+  async resendNotification(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('notificationId', ParseUUIDPipe) notificationId: string,
+    @Body() dto: ConfirmNotificationActionDto,
+    @CurrentAdmin() admin: AuthenticatedAdmin,
+  ) {
+    if (!dto.confirm) {
+      throw new BadRequestException(
+        'Confirm the resend before sending another message',
+      );
+    }
+    assertAdminPermission(
+      admin.role,
+      ADMIN_PERMISSIONS.WHATSAPP_NOTIFICATIONS_RESEND,
+    );
+    const data = await this.bulkService.resendNotification(
+      id,
+      notificationId,
+      true,
+      admin.id,
+    );
+    await this.auditService.log({
+      adminUserId: admin.id,
+      adminEmail: admin.email,
+      action: 'UPDATE',
+      resource: 'BulkEnquiryNotification',
+      resourceId: notificationId,
+      newValue: { enquiryId: id, resent: true, notificationId: data.id },
+    });
+    return { success: true, message: 'Notification resend queued', data };
   }
 
   @Patch(':id/assign')

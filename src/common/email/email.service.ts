@@ -13,8 +13,14 @@ export interface SendInvoiceEmailInput {
 export interface EmailSendResult {
   sent: boolean;
   messageId?: string;
-  mode: 'mock' | 'smtp';
+  mode: 'mock' | 'smtp' | 'unconfigured';
   error?: string;
+}
+
+export interface SendTextEmailInput {
+  to: string;
+  subject: string;
+  text: string;
 }
 
 @Injectable()
@@ -66,5 +72,76 @@ export class EmailService {
       error:
         'SMTP transport not yet wired — configure nodemailer in EmailService',
     };
+  }
+
+  async sendTextEmail(input: SendTextEmailInput): Promise<EmailSendResult> {
+    const enabled = this.configService.get<boolean>('email.enabled', false);
+    const from = this.configService.get<string>(
+      'email.from',
+      'noreply@bajriwala.com',
+    );
+    const smtpHost = this.configService.get<string>('email.smtpHost', '');
+    if (!enabled || !smtpHost) {
+      return {
+        sent: false,
+        mode: 'unconfigured',
+        error: 'Email transport is not configured',
+      };
+    }
+    return this.deliverSmtp({ ...input, from });
+  }
+
+  private async deliverSmtp(input: {
+    to: string;
+    subject: string;
+    text: string;
+    from: string;
+  }): Promise<EmailSendResult> {
+    const smtpHost = this.configService.get<string>('email.smtpHost', '');
+    const smtpPort = this.configService.get<number>('email.smtpPort', 587);
+    const smtpUser = this.configService.get<string>('email.smtpUser', '');
+    const smtpPass = this.configService.get<string>('email.smtpPass', '');
+    const smtpSecure = this.configService.get<boolean>('email.smtpSecure', false);
+
+    try {
+      const nodemailer = await import('nodemailer');
+      const transport = nodemailer.createTransport({
+        host: smtpHost,
+        port: smtpPort,
+        secure: smtpSecure,
+        auth: smtpUser ? { user: smtpUser, pass: smtpPass } : undefined,
+        connectionTimeout: 15_000,
+        greetingTimeout: 10_000,
+        socketTimeout: 15_000,
+      });
+      const info = await transport.sendMail({
+        from: input.from,
+        to: input.to,
+        subject: input.subject,
+        text: input.text,
+      });
+      return {
+        sent: true,
+        mode: 'smtp',
+        messageId: typeof info.messageId === 'string' ? info.messageId : undefined,
+      };
+    } catch (error) {
+      const missing =
+        error instanceof Error &&
+        'code' in error &&
+        (error as { code?: string }).code === 'ERR_MODULE_NOT_FOUND';
+      this.logger.warn(
+        missing
+          ? 'Email transport package is not installed'
+          : 'SMTP send failed',
+      );
+      return {
+        sent: false,
+        mode: missing ? 'unconfigured' : 'smtp',
+        error: missing
+          ? 'Email transport is not installed'
+          : 'SMTP send failed',
+      };
+    }
   }
 }

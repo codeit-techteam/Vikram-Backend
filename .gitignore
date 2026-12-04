@@ -14,10 +14,23 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 
-# Environment — never commit secrets
+# Environment — never commit secrets / production credentials
 .env
 .env.*
 !.env.example
+*.pem
+*.p12
+*.key
+credentials.json
+service-account*.json
+*-firebase-adminsdk*.json
+secrets/
+.secrets/
+
+# Local notes that may contain keys (use .env.example placeholders only)
+*.local.md
+secrets.md
+.env.md
 
 # Database migration backups (may contain production data)
 backups/
