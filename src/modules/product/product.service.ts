@@ -264,9 +264,24 @@ export class ProductService {
         _min: { retailPrice: true },
         _max: { retailPrice: true },
       }),
+      // One row per brand — prefer an uploaded logo, else the primary pack shot
+      // so the customer category rail never falls back to letter monograms.
       this.prisma.product.findMany({
-        where: { ...where, brand: { not: null }, brandLogoUrl: { not: null } },
-        select: { brand: true, brandLogoUrl: true, updatedAt: true },
+        where: { ...where, brand: { not: null } },
+        select: {
+          brand: true,
+          brandLogoUrl: true,
+          updatedAt: true,
+          images: {
+            where: { deletedAt: null },
+            orderBy: [
+              { isPrimary: 'desc' },
+              { displayOrder: 'asc' },
+            ],
+            take: 1,
+            select: { url: true, type: true },
+          },
+        },
         distinct: ['brand'],
         orderBy: [{ displayOrder: 'asc' }, { priority: 'desc' }],
       }),
@@ -286,13 +301,29 @@ export class ProductService {
     ]);
 
     const logoByBrand = new Map<string, string | null>();
+    const productImageByBrand = new Map<string, string | null>();
     for (const row of brandLogoRows) {
       const key = row.brand?.trim().toLowerCase();
-      if (!key || logoByBrand.has(key)) continue;
-      logoByBrand.set(
-        key,
-        normalizeMediaUrl(row.brandLogoUrl, { updatedAt: row.updatedAt }),
-      );
+      if (!key) continue;
+
+      if (!logoByBrand.has(key) && row.brandLogoUrl) {
+        logoByBrand.set(
+          key,
+          normalizeMediaUrl(row.brandLogoUrl, { updatedAt: row.updatedAt }),
+        );
+      }
+
+      if (!productImageByBrand.has(key)) {
+        const packShot = row.images.find(
+          (img) => (img.type ?? 'IMAGE') !== 'VIDEO',
+        );
+        if (packShot?.url) {
+          productImageByBrand.set(
+            key,
+            normalizeMediaUrl(packShot.url, { updatedAt: row.updatedAt }),
+          );
+        }
+      }
     }
 
     const brands = this.mergeFacetsByLabel(
@@ -301,10 +332,13 @@ export class ProductService {
         label: row.brand?.trim() ?? '',
         count: row._count,
       })),
-    ).map((facet) => ({
-      ...facet,
-      imageUrl: logoByBrand.get(facet.value.toLowerCase()) ?? null,
-    }));
+    ).map((facet) => {
+      const key = facet.value.toLowerCase();
+      return {
+        ...facet,
+        imageUrl: logoByBrand.get(key) ?? productImageByBrand.get(key) ?? null,
+      };
+    });
 
     const productTypes = this.mergeFacetsByLabel(
       productTypeGroups.map((row) => ({
