@@ -16,7 +16,7 @@ import { OtpService } from './otp.service';
 import { OTP_MAX_VERIFY_ATTEMPTS } from './otp.constants';
 
 describe('OtpService play review flow', () => {
-  const reviewerPhone = '+918240890242';
+  const reviewerPhone = '+917980711389';
   const otherPhone = '+919876543210';
 
   let otpService: OtpService;
@@ -40,7 +40,7 @@ describe('OtpService play review flow', () => {
   beforeEach(() => {
     configValues = {
       'otp.playReviewEnabled': true,
-      'otp.playReviewMobile': '8240890242',
+      'otp.playReviewMobile': '7980711389',
       'otp.playReviewOtp': '123456',
       'otp.devBypassEnabled': false,
       'otp.devBypassCode': '123456',

@@ -67,7 +67,7 @@ services:
         value: "true"
       - key: PLAY_REVIEW_MOBILE
         scope: RUN_TIME
-        value: "+918240890242"
+        value: "+917980711389"
       - key: PLAY_REVIEW_OTP
         scope: RUN_TIME
         value: "123456"

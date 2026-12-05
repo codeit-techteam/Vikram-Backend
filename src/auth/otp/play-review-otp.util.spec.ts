@@ -7,24 +7,24 @@ import {
 describe('play-review-otp.util', () => {
   const enabledConfig = resolvePlayReviewOtpConfig({
     enabled: true,
-    mobile: '8240890242',
+    mobile: '7980711389',
     otp: '123456',
   });
 
   it('normalizes reviewer mobile to E.164', () => {
     expect(enabledConfig.enabled).toBe(true);
-    expect(enabledConfig.mobile).toBe('+918240890242');
+    expect(enabledConfig.mobile).toBe('+917980711389');
     expect(enabledConfig.otp).toBe('123456');
   });
 
   it('disables matching when feature flag is off', () => {
     const config = resolvePlayReviewOtpConfig({
       enabled: false,
-      mobile: '8240890242',
+      mobile: '7980711389',
       otp: '123456',
     });
     expect(config.enabled).toBe(false);
-    expect(isPlayReviewMobile('+918240890242', config)).toBe(false);
+    expect(isPlayReviewMobile('+917980711389', config)).toBe(false);
   });
 
   it('disables matching when mobile is missing', () => {
@@ -37,12 +37,12 @@ describe('play-review-otp.util', () => {
   });
 
   it('matches only the exact normalized reviewer number', () => {
-    expect(isPlayReviewMobile('8240890242', enabledConfig)).toBe(true);
-    expect(isPlayReviewMobile('+918240890242', enabledConfig)).toBe(true);
-    expect(isPlayReviewMobile('918240890242', enabledConfig)).toBe(true);
-    expect(isPlayReviewMobile('8240890243', enabledConfig)).toBe(false);
-    expect(isPlayReviewMobile('240890242', enabledConfig)).toBe(false);
-    expect(isPlayReviewMobile('08240890242', enabledConfig)).toBe(false);
+    expect(isPlayReviewMobile('7980711389', enabledConfig)).toBe(true);
+    expect(isPlayReviewMobile('+917980711389', enabledConfig)).toBe(true);
+    expect(isPlayReviewMobile('917980711389', enabledConfig)).toBe(true);
+    expect(isPlayReviewMobile('7980711380', enabledConfig)).toBe(false);
+    expect(isPlayReviewMobile('980711389', enabledConfig)).toBe(false);
+    expect(isPlayReviewMobile('07980711389', enabledConfig)).toBe(false);
   });
 
   it('compares OTPs safely', () => {

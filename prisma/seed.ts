@@ -1440,7 +1440,7 @@ async function main() {
     }
   }
 
-  // ─── Play reviewer / dev login: Karan Singh (+918240890242 / OTP 123456) ──
+  // ─── Dev login: Karan Singh (+918240890242) ───────────────────────────────
   const enterprisePlan =
     seededPlans.find((p) => p.name === 'Enterprise') ?? seededPlans[seededPlans.length - 1]!;
 
@@ -1632,6 +1632,63 @@ async function main() {
   }
 
   console.log(`Seeded dev customer Karan Singh (${karanPhone}) with PLATINUM membership.`);
+
+  // ─── Google Play reviewer test account (+917980711389 / OTP 123456) ───────
+  const playReviewPhone = '+917980711389';
+  const playReviewer = await prisma.customer.upsert({
+    where: { phone: playReviewPhone },
+    update: {
+      fullName: 'Play Reviewer',
+      email: 'play-reviewer@bajriwala.test',
+      isVerified: true,
+      profileCompleted: true,
+      roleSelected: true,
+      status: 'ACTIVE',
+      language: 'en',
+    },
+    create: {
+      phone: playReviewPhone,
+      fullName: 'Play Reviewer',
+      email: 'play-reviewer@bajriwala.test',
+      isVerified: true,
+      profileCompleted: true,
+      roleSelected: true,
+      status: 'ACTIVE',
+      language: 'en',
+    },
+  });
+
+  await prisma.customerProfile.upsert({
+    where: { customerId: playReviewer.id },
+    update: {
+      companyName: 'Play Review Construction',
+      legalEntityName: 'Play Review Construction Private Limited',
+      registeredAddress: 'Reviewer Test Address, Mumbai 400001',
+      businessType: 'Construction Co.',
+    },
+    create: {
+      customerId: playReviewer.id,
+      companyName: 'Play Review Construction',
+      legalEntityName: 'Play Review Construction Private Limited',
+      registeredAddress: 'Reviewer Test Address, Mumbai 400001',
+      businessType: 'Construction Co.',
+    },
+  });
+
+  await prisma.loyaltyAccount.upsert({
+    where: { customerId: playReviewer.id },
+    update: {},
+    create: {
+      customerId: playReviewer.id,
+      currentPoints: 50,
+      availablePoints: 50,
+      redeemedPoints: 0,
+    },
+  });
+
+  console.log(
+    `Seeded Google Play reviewer (${playReviewPhone}) with completed profile.`,
+  );
 
   console.log('Seeded membership plans, loyalty, bulk enquiry, and testimonials.');
 
