@@ -109,6 +109,13 @@ export default () => ({
         '30',
       10,
     ),
+    /**
+     * Google Play reviewer OTP allowlist (server-side only).
+     * When enabled, the exact PLAY_REVIEW_MOBILE skips MSG91 and accepts PLAY_REVIEW_OTP.
+     */
+    playReviewEnabled: process.env.PLAY_REVIEW_OTP_ENABLED === 'true',
+    playReviewMobile: process.env.PLAY_REVIEW_MOBILE ?? '',
+    playReviewOtp: process.env.PLAY_REVIEW_OTP ?? '123456',
   },
   msg91: {
     enabled: process.env.MSG91_ENABLED === 'true',

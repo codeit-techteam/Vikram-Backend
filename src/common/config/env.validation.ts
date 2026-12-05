@@ -175,6 +175,18 @@ class EnvironmentVariables {
 
   @IsString()
   @IsOptional()
+  PLAY_REVIEW_OTP_ENABLED?: string;
+
+  @IsString()
+  @IsOptional()
+  PLAY_REVIEW_MOBILE?: string;
+
+  @IsString()
+  @IsOptional()
+  PLAY_REVIEW_OTP?: string;
+
+  @IsString()
+  @IsOptional()
   OTP_EXPIRY_SECONDS?: string;
 
   @IsString()

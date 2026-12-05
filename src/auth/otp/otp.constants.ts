@@ -15,3 +15,6 @@ export const LOGIN_ATTEMPTS_TTL_SECONDS = 900;
 
 /** Placeholder hash when OTP is issued/verified by MSG91 (never store plaintext OTP). */
 export const MSG91_OTP_HASH_PLACEHOLDER = 'msg91-provider-managed';
+
+/** Placeholder hash when OTP is managed by Play Store reviewer fixed-OTP flow. */
+export const PLAY_REVIEW_OTP_HASH_PLACEHOLDER = 'play-review-fixed-otp';

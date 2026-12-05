@@ -1440,7 +1440,7 @@ async function main() {
     }
   }
 
-  // ─── Dev login customer: Karan Singh (+918240890242 / OTP 123456) ─────────
+  // ─── Play reviewer / dev login: Karan Singh (+918240890242 / OTP 123456) ──
   const enterprisePlan =
     seededPlans.find((p) => p.name === 'Enterprise') ?? seededPlans[seededPlans.length - 1]!;
 

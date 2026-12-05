@@ -28,7 +28,14 @@ import {
   OTP_REDIS_PREFIX,
   OTP_RESEND_COOLDOWN_SECONDS,
   OTP_TTL_SECONDS,
+  PLAY_REVIEW_OTP_HASH_PLACEHOLDER,
 } from './otp.constants';
+import {
+  isPlayReviewMobile,
+  resolvePlayReviewOtpConfig,
+  safeEqualOtp,
+  type PlayReviewOtpConfig,
+} from './play-review-otp.util';
 
 export interface SendOtpResult {
   expiresIn: number;
@@ -77,6 +84,16 @@ export class OtpService {
     this.rateLimiter.beginSend(phone, options?.ip);
 
     try {
+      // Play Store reviewer: skip MSG91, never expose OTP in the response.
+      if (this.isPlayReviewPhone(phone)) {
+        await this.sendPlayReviewOtp(phone, expiresIn);
+        this.rateLimiter.completeSend(phone, true);
+        return {
+          expiresIn,
+          resendAvailableIn: resendCooldown,
+        };
+      }
+
       if (this.msg91OtpService.isEnabled()) {
         await this.sendViaMsg91(phone, expiresIn);
         this.rateLimiter.completeSend(phone, true);
@@ -106,14 +123,28 @@ export class OtpService {
   }
 
   async verifyOtp(mobile: string, otp: string): Promise<void> {
+    const phone = normalizePhone(mobile);
+
+    // Phone-exact Play reviewer path (works even when MSG91 is enabled).
+    if (this.isPlayReviewPhone(phone)) {
+      this.rateLimiter.beginVerify(phone);
+      try {
+        await this.verifyPlayReviewOtp(phone, otp);
+        this.rateLimiter.clearVerifyAttempts(phone);
+        return;
+      } catch (error) {
+        this.rateLimiter.recordFailedVerify(phone);
+        throw error;
+      }
+    }
+
     if (this.isDevBypassOtp(otp)) {
       this.logger.warn(
-        `Dev OTP bypass accepted for ******${normalizePhone(mobile).slice(-4)}`,
+        `Dev OTP bypass accepted for ******${phone.slice(-4)}`,
       );
       return;
     }
 
-    const phone = normalizePhone(mobile);
     this.rateLimiter.beginVerify(phone);
 
     try {
@@ -181,6 +212,82 @@ export class OtpService {
 
     const phone = normalizePhone(mobile);
     await this.redisService.getClient().del(`${LOGIN_ATTEMPTS_PREFIX}${phone}`);
+  }
+
+  private async sendPlayReviewOtp(
+    phone: string,
+    expiresIn: number,
+  ): Promise<void> {
+    const expiresAt = new Date(Date.now() + expiresIn * 1000);
+    const otpHash = createHash('sha256')
+      .update(`${PLAY_REVIEW_OTP_HASH_PLACEHOLDER}:${phone}:${Date.now()}`)
+      .digest('hex');
+
+    await this.prisma.otpRecord.updateMany({
+      where: {
+        phone,
+        purpose: 'LOGIN',
+        isUsed: false,
+        expiresAt: { gte: new Date() },
+      },
+      data: { isUsed: true },
+    });
+
+    await this.prisma.otpRecord.create({
+      data: {
+        phone,
+        otpHash,
+        expiresAt,
+        purpose: 'LOGIN',
+      },
+    });
+
+    this.logger.log(
+      `Play review OTP session created for ******${phone.slice(-4)} (MSG91 skipped)`,
+    );
+  }
+
+  private async verifyPlayReviewOtp(phone: string, otp: string): Promise<void> {
+    const record = await this.prisma.otpRecord.findFirst({
+      where: {
+        phone,
+        purpose: 'LOGIN',
+        isUsed: false,
+        expiresAt: { gte: new Date() },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    if (!record) {
+      throw new BadRequestException(
+        'OTP expired or not found. Please request a new OTP.',
+      );
+    }
+
+    if (record.attempts >= OTP_MAX_VERIFY_ATTEMPTS) {
+      throw new HttpException(
+        'Maximum OTP verification attempts exceeded. Please request a new OTP.',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+
+    const expected = this.getPlayReviewConfig().otp;
+    if (!safeEqualOtp(otp, expected)) {
+      await this.prisma.otpRecord.update({
+        where: { id: record.id },
+        data: { attempts: { increment: 1 } },
+      });
+      throw new BadRequestException('Invalid OTP. Please try again.');
+    }
+
+    await this.prisma.otpRecord.update({
+      where: { id: record.id },
+      data: { isUsed: true },
+    });
+
+    this.logger.warn(
+      `Play review OTP accepted for ******${phone.slice(-4)}`,
+    );
   }
 
   private async sendViaMsg91(phone: string, expiresIn: number): Promise<void> {
@@ -403,6 +510,18 @@ export class OtpService {
       !this.msg91OtpService.isEnabled() &&
       this.configService.get<string>('app.env') !== 'production'
     );
+  }
+
+  private getPlayReviewConfig(): PlayReviewOtpConfig {
+    return resolvePlayReviewOtpConfig({
+      enabled: this.configService.get<boolean>('otp.playReviewEnabled') === true,
+      mobile: this.configService.get<string>('otp.playReviewMobile') ?? '',
+      otp: this.configService.get<string>('otp.playReviewOtp') ?? '',
+    });
+  }
+
+  private isPlayReviewPhone(phone: string): boolean {
+    return isPlayReviewMobile(phone, this.getPlayReviewConfig());
   }
 
   private isDevBypassEnabled(): boolean {

@@ -61,6 +61,16 @@ services:
       - key: OTP_DEV_BYPASS_CODE
         scope: RUN_TIME
         value: "123456"
+      # Google Play reviewer OTP allowlist (exact mobile only; skips MSG91 for that number).
+      - key: PLAY_REVIEW_OTP_ENABLED
+        scope: RUN_TIME
+        value: "true"
+      - key: PLAY_REVIEW_MOBILE
+        scope: RUN_TIME
+        value: "+918240890242"
+      - key: PLAY_REVIEW_OTP
+        scope: RUN_TIME
+        value: "123456"
       # MSG91 OTP — set MSG91_AUTH_KEY in App Platform, then flip MSG91_ENABLED to "true".
       - key: MSG91_ENABLED
         scope: RUN_TIME
