@@ -187,4 +187,19 @@ describe('OtpService play review flow', () => {
       otpService.verifyOtp(reviewerPhone, '123456'),
     ).resolves.toBeUndefined();
   });
+
+  it('does not block reviewer send after many attempts in the rolling window', async () => {
+    jest.useFakeTimers();
+    try {
+      for (let i = 0; i < 8; i += 1) {
+        await expect(otpService.sendOtp(reviewerPhone)).resolves.toMatchObject({
+          expiresIn: 300,
+        });
+        jest.advanceTimersByTime(31_000);
+      }
+    } finally {
+      jest.useRealTimers();
+    }
+    expect(msg91OtpService.sendOtp).not.toHaveBeenCalled();
+  });
 });

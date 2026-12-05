@@ -33,18 +33,29 @@ export class OtpRateLimiter {
     },
   ) {}
 
-  beginSend(phone: string, ip?: string | null): void {
+  beginSend(
+    phone: string,
+    ip?: string | null,
+    options?: { skipSendWindow?: boolean },
+  ): void {
     this.evictIfNeeded();
     this.enforceResendCooldown(phone);
-    this.enforceCounter(
-      this.sendCounters,
-      phone,
-      this.options.maxSendsPerWindow,
-      this.options.sendWindowMs,
-      'Too many OTP requests. Please wait before requesting again.',
-    );
 
-    if (ip) {
+    // Play Reviewer allowlist may skip the rolling send window so Console
+    // retries are not blocked after test traffic; cooldown still applies.
+    if (!options?.skipSendWindow) {
+      this.enforceCounter(
+        this.sendCounters,
+        phone,
+        this.options.maxSendsPerWindow,
+        this.options.sendWindowMs,
+        'Too many OTP requests. Please wait before requesting again.',
+      );
+    } else {
+      this.sendCounters.delete(phone);
+    }
+
+    if (ip && !options?.skipSendWindow) {
       this.enforceCounter(
         this.ipSendCounters,
         ip,
@@ -62,6 +73,13 @@ export class OtpRateLimiter {
     }
 
     this.inFlight.add(phone);
+  }
+
+  /** Clears send/cooldown state for a phone (e.g. after deploy diagnostics). */
+  clearSendState(phone: string): void {
+    this.sendCounters.delete(phone);
+    this.resendCooldowns.delete(phone);
+    this.inFlight.delete(phone);
   }
 
   completeSend(phone: string, success: boolean): void {

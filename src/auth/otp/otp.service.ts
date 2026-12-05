@@ -76,16 +76,21 @@ export class OtpService {
     const phone = normalizePhone(mobile);
     const expiresIn = this.getExpirySeconds();
     const resendCooldown = this.getResendCooldownSeconds();
+    const playReview = this.isPlayReviewPhone(phone);
 
-    if (this.redisService.isEnabled()) {
+    // Play reviewer still has resend cooldown + verify attempt limits, but is
+    // exempt from the rolling send window so Console retries stay usable.
+    if (this.redisService.isEnabled() && !playReview) {
       await this.enforceRedisRateLimit(phone);
     }
 
-    this.rateLimiter.beginSend(phone, options?.ip);
+    this.rateLimiter.beginSend(phone, playReview ? null : options?.ip, {
+      skipSendWindow: playReview,
+    });
 
     try {
       // Play Store reviewer: skip MSG91, never expose OTP in the response.
-      if (this.isPlayReviewPhone(phone)) {
+      if (playReview) {
         await this.sendPlayReviewOtp(phone, expiresIn);
         this.rateLimiter.completeSend(phone, true);
         return {
