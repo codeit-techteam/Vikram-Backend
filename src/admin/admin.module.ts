@@ -132,6 +132,10 @@ import { AdminFinanceController } from './finance/admin-finance.controller';
 import { AdminFinanceService } from './finance/admin-finance.service';
 import { AdminInvoicesController } from './invoices/admin-invoices.controller';
 
+// Online payments (Razorpay)
+import { AdminPaymentsController } from './payments/admin-payments.controller';
+import { AdminPaymentsService } from './payments/admin-payments.service';
+
 // Support
 import { AdminSupportController } from './support/admin-support.controller';
 import { AdminSupportService } from './support/admin-support.service';
@@ -169,6 +173,7 @@ import { HubModule } from '../hub/hub.module';
 import { LoyaltyModule } from '../modules/loyalty/loyalty.module';
 import { DeliveryModule } from '../modules/delivery/delivery.module';
 import { BulkModule } from '../modules/bulk/bulk.module';
+import { PaymentsModule } from '../modules/payments/payments.module';
 
 @Module({
   imports: [
@@ -185,6 +190,7 @@ import { BulkModule } from '../modules/bulk/bulk.module';
     LoyaltyModule,
     DeliveryModule,
     BulkModule,
+    PaymentsModule,
     RequisitionsModule,
     VehiclesModule,
     DriversModule,
@@ -230,6 +236,7 @@ import { BulkModule } from '../modules/bulk/bulk.module';
     AdminSearchController,
     AdminReportsController,
     AdminFinanceController,
+    AdminPaymentsController,
     AdminInvoicesController,
     AdminSupportController,
     AdminRequisitionsController,
@@ -282,6 +289,7 @@ import { BulkModule } from '../modules/bulk/bulk.module';
     AdminSearchService,
     AdminReportsService,
     AdminFinanceService,
+    AdminPaymentsService,
     AdminSupportService,
     AdminWarehouseService,
     AdminLogisticsService,

@@ -11,6 +11,8 @@ import {
   SettlementType,
 } from '../../../generated/prisma/client';
 import { PrismaService } from '../../common/database/prisma.service';
+import { PaymentsService } from '../../modules/payments/payments.service';
+import { rupeesToPaise } from '../../modules/payments/razorpay.crypto';
 import type {
   CreateRefundDto,
   FinanceDateRangeDto,
@@ -28,7 +30,10 @@ const DEFAULT_VENDOR_COMMISSION_RATE = 10;
 
 @Injectable()
 export class AdminFinanceService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly paymentsService: PaymentsService,
+  ) {}
 
   private getPagination(page = 1, limit = 20) {
     const safePage = page < 1 ? 1 : page;
@@ -370,13 +375,28 @@ export class AdminFinanceService {
       }
     }
 
+    const gatewayPayment = dto.orderId
+      ? await this.prisma.payment.findFirst({
+          where: {
+            orderId: dto.orderId,
+            provider: 'razorpay',
+            status: { in: ['CAPTURED', 'AUTHORIZED'] },
+          },
+          orderBy: { createdAt: 'desc' },
+        })
+      : null;
+
     return this.prisma.refund.create({
       data: {
         customerId: dto.customerId,
         orderId: dto.orderId,
+        paymentId: gatewayPayment?.id,
         amount: dto.amount,
+        amountPaise: rupeesToPaise(dto.amount),
         reason: dto.reason,
         status: RefundStatus.PENDING,
+        provider: gatewayPayment ? 'razorpay' : null,
+        providerPaymentId: gatewayPayment?.providerPaymentId,
       },
       include: {
         customer: { select: { id: true, phone: true, fullName: true } },
@@ -394,10 +414,47 @@ export class AdminFinanceService {
       throw new BadRequestException('Refund is not pending approval');
     }
 
+    // Razorpay-backed online payments: execute the gateway refund first.
+    if (refund.orderId || refund.paymentId) {
+      const gatewayPayment = refund.paymentId
+        ? await this.prisma.payment.findUnique({
+            where: { id: refund.paymentId },
+          })
+        : await this.prisma.payment.findFirst({
+            where: {
+              orderId: refund.orderId!,
+              provider: 'razorpay',
+              status: { in: ['CAPTURED', 'AUTHORIZED', 'REFUNDED'] },
+            },
+            orderBy: { createdAt: 'desc' },
+          });
+
+      if (gatewayPayment?.providerPaymentId) {
+        await this.paymentsService.refundCapturedPayment({
+          paymentId: gatewayPayment.id,
+          orderId: refund.orderId ?? undefined,
+          amountPaise:
+            refund.amountPaise ?? rupeesToPaise(Number(refund.amount)),
+          reason: refund.reason,
+          refundLedgerId: refund.id,
+          idempotencyKey: `finance-refund:${refund.id}`,
+        });
+        const updated = await this.prisma.refund.findUniqueOrThrow({
+          where: { id },
+          include: {
+            customer: { select: { id: true, phone: true, fullName: true } },
+            order: { select: { id: true, orderNumber: true } },
+          },
+        });
+        return updated;
+      }
+    }
+
+    // Non-Razorpay / ledger-only refunds (COD adjustments, etc.).
     return this.prisma.$transaction(async (tx) => {
       const updated = await tx.refund.update({
         where: { id },
-        data: { status: RefundStatus.APPROVED },
+        data: { status: RefundStatus.APPROVED, processedAt: new Date() },
         include: {
           customer: { select: { id: true, phone: true, fullName: true } },
           order: { select: { id: true, orderNumber: true } },

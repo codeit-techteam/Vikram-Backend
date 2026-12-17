@@ -124,7 +124,7 @@ export class AdminFinanceController {
   @ApiOperation({
     summary: 'Approve refund',
     description:
-      'Approves refund and marks linked order payment as REFUNDED when applicable.',
+      'Approves refund. For Razorpay-captured orders this calls Razorpay and marks the gateway payment REFUNDED.',
   })
   @ApiParam({ name: 'id', description: 'Refund UUID' })
   @ApiResponse({ status: 200, type: ApiResponseDto })

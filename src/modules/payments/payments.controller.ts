@@ -38,7 +38,7 @@ export class PaymentsController {
   @ApiOperation({
     summary: 'Public Razorpay configuration for the customer app',
     description:
-      'Returns only whether Test Mode online payments are configured. Never returns Key Secret.',
+      'Returns whether online payments are configured and the active mode (test|live). Never returns Key Secret.',
   })
   getConfig() {
     return this.paymentsService.getPublicConfig();

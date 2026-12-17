@@ -2120,8 +2120,10 @@ model Payment {
   providerOrderId      String               @unique @map("provider_order_id") @db.VarChar(80)
   providerPaymentId    String?              @unique @map("provider_payment_id") @db.VarChar(80)
   providerSignature    String?              @map("provider_signature") @db.VarChar(255)
+  providerRefundId     String?              @unique @map("provider_refund_id") @db.VarChar(80)
   amount               Decimal              @db.Decimal(12, 2)
   amountPaise          Int                  @map("amount_paise")
+  refundAmountPaise    Int?                 @map("refund_amount_paise")
   currency             String               @default("INR") @db.VarChar(10)
   status               GatewayPaymentStatus @default(CREATED)
   method               String?              @db.VarChar(40)
@@ -2129,16 +2131,19 @@ model Payment {
   failureDescription   String?              @map("failure_description") @db.VarChar(500)
   verifiedAt           DateTime?            @map("verified_at")
   capturedAt           DateTime?            @map("captured_at")
+  refundedAt           DateTime?            @map("refunded_at")
   metadata             Json?                @db.JsonB
   createdAt            DateTime             @default(now()) @map("created_at")
   updatedAt            DateTime             @updatedAt @map("updated_at")
 
   order    Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
   customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  refunds  Refund[]
 
   @@index([orderId, status])
   @@index([customerId, status])
   @@index([provider, status])
+  @@index([capturedAt(sort: Desc)])
   @@map("payments")
 }
 
@@ -2454,21 +2459,31 @@ model CustomerMembership {
 // ─── Refunds ─────────────────────────────────────────────────────────────────
 
 model Refund {
-  id           String       @id @default(uuid()) @db.Uuid
-  customerId   String       @map("customer_id") @db.Uuid
-  orderId      String?      @map("order_id") @db.Uuid
-  amount       Decimal      @db.Decimal(12, 2)
-  reason       String       @db.VarChar(300)
-  rejectReason String?      @map("reject_reason") @db.VarChar(500)
-  status       RefundStatus @default(PENDING)
-  createdAt    DateTime     @default(now()) @map("created_at")
-  updatedAt    DateTime     @updatedAt @map("updated_at")
+  id                String       @id @default(uuid()) @db.Uuid
+  customerId        String       @map("customer_id") @db.Uuid
+  orderId           String?      @map("order_id") @db.Uuid
+  paymentId         String?      @map("payment_id") @db.Uuid
+  amount            Decimal      @db.Decimal(12, 2)
+  amountPaise       Int?         @map("amount_paise")
+  reason            String       @db.VarChar(300)
+  rejectReason      String?      @map("reject_reason") @db.VarChar(500)
+  status            RefundStatus @default(PENDING)
+  provider          String?      @db.VarChar(40)
+  providerRefundId  String?      @unique @map("provider_refund_id") @db.VarChar(80)
+  providerPaymentId String?      @map("provider_payment_id") @db.VarChar(80)
+  idempotencyKey    String?      @unique @map("idempotency_key") @db.VarChar(120)
+  processedAt       DateTime?    @map("processed_at")
+  metadata          Json?        @db.JsonB
+  createdAt         DateTime     @default(now()) @map("created_at")
+  updatedAt         DateTime     @updatedAt @map("updated_at")
 
   customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
   order    Order?   @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  payment  Payment? @relation(fields: [paymentId], references: [id], onDelete: SetNull)
 
   @@index([customerId, status, createdAt(sort: Desc)])
   @@index([orderId])
+  @@index([paymentId])
   @@index([status])
   @@map("refunds")
 }

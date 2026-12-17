@@ -5,11 +5,18 @@ import { RazorpayService } from './razorpay.service';
 
 const ordersCreate = jest.fn();
 const paymentsFetch = jest.fn();
+const paymentsRefund = jest.fn();
+const refundsFetch = jest.fn();
 
 jest.mock('razorpay', () =>
   jest.fn().mockImplementation(() => ({
     orders: { create: ordersCreate, all: jest.fn(), fetch: jest.fn() },
-    payments: { fetch: paymentsFetch, capture: jest.fn() },
+    payments: {
+      fetch: paymentsFetch,
+      capture: jest.fn(),
+      refund: paymentsRefund,
+    },
+    refunds: { fetch: refundsFetch },
   })),
 );
 
@@ -46,6 +53,8 @@ describe('RazorpayService', () => {
   beforeEach(() => {
     ordersCreate.mockReset();
     paymentsFetch.mockReset();
+    paymentsRefund.mockReset();
+    refundsFetch.mockReset();
   });
 
   it('refuses to start a payment when credentials are missing', async () => {
@@ -137,6 +146,38 @@ describe('RazorpayService', () => {
       'payment.razorpay.webhookSecret': '',
     });
     expect(service.verifyWebhook('{}', 'anything')).toBe(false);
+  });
+
+  it('creates a full refund for a captured payment', async () => {
+    paymentsRefund.mockResolvedValue({
+      id: 'rfnd_1',
+      payment_id: 'pay_1',
+      amount: 50000,
+      currency: 'INR',
+      status: 'processed',
+    });
+    const service = buildService(testConfig);
+    const refund = await service.createRefund({
+      razorpayPaymentId: 'pay_1',
+      amountPaise: 50000,
+      notes: { reason: 'order_cancelled' },
+    });
+    expect(paymentsRefund).toHaveBeenCalledWith(
+      'pay_1',
+      expect.objectContaining({ amount: 50000 }),
+    );
+    expect(refund).toMatchObject({ id: 'rfnd_1', amount: 50000 });
+  });
+
+  it('refuses a test Key ID while RAZORPAY_MODE=live', async () => {
+    const service = buildService({
+      ...testConfig,
+      'payment.razorpay.mode': 'live',
+    });
+    const { body } = await rejectionOf(
+      service.createOrder({ amountPaise: 63400, receipt: 'BJW-1' }),
+    );
+    expect(body.code).toBe('RAZORPAY_MODE_MISMATCH');
   });
 });
 

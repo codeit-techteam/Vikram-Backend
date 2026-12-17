@@ -105,7 +105,8 @@ services:
       - key: FIREBASE_PRIVATE_KEY
         scope: RUN_TIME
         type: SECRET
-      # Razorpay Test Mode. Set values in the App Platform dashboard (never commit secrets).
+      # Razorpay LIVE. Set Key ID / Key Secret / Webhook Secret in App Platform
+      # (never commit secrets). Key ID must be rzp_live_*; mode must stay live.
       - key: RAZORPAY_KEY_ID
         scope: RUN_TIME
         type: SECRET
@@ -117,7 +118,13 @@ services:
         type: SECRET
       - key: RAZORPAY_MODE
         scope: RUN_TIME
-        value: test
+        value: live
+      - key: PAYMENT_PENDING_EXPIRY_MINUTES
+        scope: RUN_TIME
+        value: "30"
+      - key: PAYMENT_RECONCILE_INTERVAL_MS
+        scope: RUN_TIME
+        value: "300000"
       # Surepass GSTIN verification — set SUREPASS_API_TOKEN in App Platform secrets.
       - key: SUREPASS_BASE_URL
         scope: RUN_TIME

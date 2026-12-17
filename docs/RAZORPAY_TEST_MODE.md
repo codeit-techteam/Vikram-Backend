@@ -71,11 +71,14 @@ Active webhooks require HTTPS.
 
 ## Switching Test → Live later
 
+See **[RAZORPAY_LIVE_MODE.md](./RAZORPAY_LIVE_MODE.md)** for the full production checklist.
+
 1. Generate **Live** Key ID + Key Secret (separate from Test keys).
-2. Replace env values.
-3. Set `RAZORPAY_MODE=live`.
-4. Create a **Live** webhook with a Live webhook secret.
-5. Rebuild/restart the backend. No payment architecture rewrite is required.
+2. Replace env values in DigitalOcean App Platform secrets.
+3. Set `RAZORPAY_MODE=live` (also in `.do/app.yaml`).
+4. Create a **Live** webhook with a Live webhook secret (include refund events).
+5. Redeploy/restart the backend. No payment architecture rewrite is required.
+6. Confirm `GET /payments/razorpay/config` returns `mode: "live"`.
 
 ## Customer App (Expo)
 

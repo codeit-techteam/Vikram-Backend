@@ -22,6 +22,7 @@ import { decimalToNumber } from '../orders/orders.constants';
 import { PaymentException } from './payment.exceptions';
 import {
   canTransitionGatewayStatus,
+  paiseToRupees,
   pickAuthoritativePayment,
   RAZORPAY_CURRENCY,
   RAZORPAY_PROVIDER,
@@ -29,7 +30,10 @@ import {
   sanitizeWebhookPayload,
   webhookDedupeKey,
 } from './razorpay.crypto';
-import type { RazorpayPaymentRecord } from './razorpay.service';
+import type {
+  RazorpayPaymentRecord,
+  RazorpayRefundRecord,
+} from './razorpay.service';
 import { RazorpayService } from './razorpay.service';
 import type { CreateRazorpayOrderDto } from './dto/razorpay-payment.dto';
 
@@ -113,9 +117,17 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
   }
 
   getPublicConfig() {
+    const mode = this.razorpay.getMode();
+    const configured = this.razorpay.isConfigured();
+    const problems = this.razorpay.configProblems().filter(
+      (problem) => !problem.includes('WEBHOOK_SECRET'),
+    );
+    const modeReady =
+      configured &&
+      problems.every((problem) => !problem.includes('RAZORPAY_MODE'));
     return {
-      enabled: this.razorpay.isConfigured(),
-      mode: this.razorpay.getMode(),
+      enabled: modeReady,
+      mode,
       provider: RAZORPAY_PROVIDER,
     };
   }
@@ -448,6 +460,231 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * Issues a Razorpay refund for a captured payment. Used by admin finance
+   * approval and by ops recovery for late captures on cancelled orders.
+   * Idempotent when the same payment is refunded again for the same amount.
+   */
+  async refundCapturedPayment(input: {
+    paymentId?: string;
+    orderId?: string;
+    amountPaise?: number;
+    reason: string;
+    refundLedgerId?: string;
+    idempotencyKey?: string | null;
+    initiatedBy?: string | null;
+  }) {
+    this.razorpay.assertConfigured();
+
+    const payment = await this.findRefundablePayment(input);
+    if (!payment.providerPaymentId) {
+      throw new PaymentException(
+        'REFUND_NOT_ALLOWED',
+        'This payment has no Razorpay payment id to refund.',
+      );
+    }
+    if (payment.status === 'REFUNDED' && payment.providerRefundId) {
+      return this.toAdminPaymentDetail(payment.id);
+    }
+    if (payment.status !== 'CAPTURED' && payment.status !== 'AUTHORIZED') {
+      throw new PaymentException(
+        'REFUND_NOT_ALLOWED',
+        `Payment status ${payment.status} cannot be refunded.`,
+      );
+    }
+
+    const amountPaise = input.amountPaise ?? payment.amountPaise;
+    if (
+      !Number.isSafeInteger(amountPaise) ||
+      amountPaise < 100 ||
+      amountPaise > payment.amountPaise
+    ) {
+      throw new PaymentException(
+        'INVALID_REFUND_AMOUNT',
+        'Refund amount must be between ₹1 and the captured amount.',
+      );
+    }
+
+    const idempotencyKey =
+      input.idempotencyKey?.trim()?.slice(0, 120) ||
+      `refund:${payment.id}:${amountPaise}`;
+
+    const existingLedger = await this.prisma.refund.findFirst({
+      where: {
+        OR: [
+          { idempotencyKey },
+          ...(payment.providerRefundId
+            ? [{ providerRefundId: payment.providerRefundId }]
+            : []),
+        ],
+      },
+    });
+    if (existingLedger?.providerRefundId && payment.status === 'REFUNDED') {
+      return this.toAdminPaymentDetail(payment.id);
+    }
+
+    const remote = await this.razorpay.createRefund({
+      razorpayPaymentId: payment.providerPaymentId,
+      amountPaise,
+      receipt: payment.order.orderNumber,
+      notes: {
+        internalOrderId: payment.orderId,
+        paymentId: payment.id,
+        reason: input.reason.slice(0, 100),
+        ...(input.initiatedBy ? { initiatedBy: input.initiatedBy } : {}),
+      },
+    });
+
+    await this.applyRefundRecord({
+      payment,
+      remote,
+      amountPaise,
+      reason: input.reason,
+      refundLedgerId: input.refundLedgerId ?? existingLedger?.id,
+      idempotencyKey,
+    });
+
+    this.logPayment('refund_created', {
+      internalOrderId: payment.orderId,
+      paymentId: payment.id,
+      razorpayPaymentId: payment.providerPaymentId,
+      razorpayRefundId: remote.id,
+      amountPaise,
+    });
+
+    return this.toAdminPaymentDetail(payment.id);
+  }
+
+  async listAdminPayments(query: {
+    page?: number;
+    limit?: number;
+    status?: GatewayPaymentStatus;
+    search?: string;
+    fromDate?: string;
+    toDate?: string;
+  }) {
+    const page = query.page && query.page > 0 ? query.page : 1;
+    const limit = query.limit && query.limit > 0 ? Math.min(query.limit, 100) : 20;
+    const createdAt =
+      query.fromDate || query.toDate
+        ? {
+            ...(query.fromDate ? { gte: new Date(query.fromDate) } : {}),
+            ...(query.toDate
+              ? { lte: new Date(`${query.toDate}T23:59:59.999Z`) }
+              : {}),
+          }
+        : undefined;
+
+    const search = query.search?.trim();
+    const where: Prisma.PaymentWhereInput = {
+      provider: RAZORPAY_PROVIDER,
+      ...(query.status ? { status: query.status } : {}),
+      ...(createdAt ? { createdAt } : {}),
+      ...(search
+        ? {
+            OR: [
+              { providerPaymentId: { contains: search, mode: 'insensitive' } },
+              { providerOrderId: { contains: search, mode: 'insensitive' } },
+              { providerRefundId: { contains: search, mode: 'insensitive' } },
+              {
+                order: {
+                  orderNumber: { contains: search, mode: 'insensitive' },
+                },
+              },
+            ],
+          }
+        : {}),
+    };
+
+    const [rows, total, grouped] = await Promise.all([
+      this.prisma.payment.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip: (page - 1) * limit,
+        take: limit,
+        include: {
+          order: {
+            select: {
+              id: true,
+              orderNumber: true,
+              paymentStatus: true,
+              orderStatus: true,
+              grandTotal: true,
+            },
+          },
+          customer: {
+            select: { id: true, fullName: true, phone: true },
+          },
+        },
+      }),
+      this.prisma.payment.count({ where }),
+      this.prisma.payment.groupBy({
+        by: ['status'],
+        where: { provider: RAZORPAY_PROVIDER },
+        _count: { _all: true },
+        _sum: { amountPaise: true },
+      }),
+    ]);
+
+    const summary = {
+      total: 0,
+      captured: 0,
+      pending: 0,
+      failed: 0,
+      refunded: 0,
+      amountPaiseCaptured: 0,
+      amountPaiseRefunded: 0,
+    };
+    for (const row of grouped) {
+      summary.total += row._count._all;
+      const sum = row._sum.amountPaise ?? 0;
+      if (row.status === 'CAPTURED' || row.status === 'AUTHORIZED') {
+        summary.captured += row._count._all;
+        summary.amountPaiseCaptured += sum;
+      } else if (
+        row.status === 'CREATED' ||
+        row.status === 'PENDING'
+      ) {
+        summary.pending += row._count._all;
+      } else if (row.status === 'FAILED' || row.status === 'VERIFICATION_FAILED') {
+        summary.failed += row._count._all;
+      } else if (row.status === 'REFUNDED') {
+        summary.refunded += row._count._all;
+        summary.amountPaiseRefunded += sum;
+      }
+    }
+
+    return {
+      data: rows.map((row) => this.mapAdminPaymentRow(row)),
+      summary,
+      meta: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit) || 1,
+      },
+    };
+  }
+
+  async getAdminPaymentDetail(paymentId: string) {
+    return this.toAdminPaymentDetail(paymentId);
+  }
+
+  async reconcileAdminPayment(paymentId: string) {
+    const payment = await this.prisma.payment.findUnique({
+      where: { id: paymentId },
+    });
+    if (!payment || payment.provider !== RAZORPAY_PROVIDER) {
+      throw new PaymentException(
+        'PAYMENT_NOT_FOUND',
+        'Payment not found.',
+        HttpStatus.NOT_FOUND,
+      );
+    }
+    await this.reconcilePayment(payment);
+    return this.toAdminPaymentDetail(paymentId);
+  }
+
+  /**
    * Brings one internal order in line with Razorpay (the source of truth) and
    * releases it when the payment window has passed without money moving.
    */
@@ -546,19 +783,28 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
     const orderEntity = ((
       payload.order as { entity?: Record<string, unknown> } | undefined
     )?.entity ?? {}) as Record<string, unknown>;
+    const refundEntity = ((
+      payload.refund as { entity?: Record<string, unknown> } | undefined
+    )?.entity ?? {}) as Record<string, unknown>;
 
     const providerPaymentId =
-      typeof paymentEntity.id === 'string' ? paymentEntity.id : null;
+      typeof paymentEntity.id === 'string'
+        ? paymentEntity.id
+        : typeof refundEntity.payment_id === 'string'
+          ? refundEntity.payment_id
+          : null;
     const providerOrderId =
       typeof paymentEntity.order_id === 'string'
         ? paymentEntity.order_id
         : typeof orderEntity.id === 'string'
           ? orderEntity.id
           : null;
+    const providerRefundId =
+      typeof refundEntity.id === 'string' ? refundEntity.id : null;
     const eventId = typeof parsed.id === 'string' ? parsed.id : null;
     const dedupeKey = webhookDedupeKey({
       eventType,
-      providerPaymentId,
+      providerPaymentId: providerPaymentId ?? providerRefundId,
       providerOrderId,
       eventId,
     });
@@ -612,6 +858,11 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
       await this.processWebhookEvent(eventType, {
         providerPaymentId,
         providerOrderId,
+        providerRefundId,
+        refundAmountPaise:
+          typeof refundEntity.amount === 'number' ? refundEntity.amount : null,
+        refundStatus:
+          typeof refundEntity.status === 'string' ? refundEntity.status : null,
         status:
           typeof paymentEntity.status === 'string'
             ? paymentEntity.status
@@ -660,12 +911,20 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
     payload: {
       providerPaymentId: string | null;
       providerOrderId: string | null;
+      providerRefundId: string | null;
+      refundAmountPaise: number | null;
+      refundStatus: string | null;
       status: string | null;
       method: string | null;
       errorCode: string | null;
       errorDescription: string | null;
     },
   ) {
+    if (eventType.startsWith('refund.')) {
+      await this.processRefundWebhook(eventType, payload);
+      return;
+    }
+
     if (!payload.providerOrderId) {
       this.logger.warn(
         `Webhook ${eventType} ignored — missing Razorpay order id`,
@@ -1230,6 +1489,357 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
       reconcile: false,
     });
     return { success: true, replay, ...status };
+  }
+
+  private async findRefundablePayment(input: {
+    paymentId?: string;
+    orderId?: string;
+  }) {
+    if (input.paymentId) {
+      const payment = await this.prisma.payment.findUnique({
+        where: { id: input.paymentId },
+        include: {
+          order: { select: { id: true, orderNumber: true, paymentStatus: true } },
+        },
+      });
+      if (!payment || payment.provider !== RAZORPAY_PROVIDER) {
+        throw new PaymentException(
+          'PAYMENT_NOT_FOUND',
+          'Payment not found.',
+          HttpStatus.NOT_FOUND,
+        );
+      }
+      return payment;
+    }
+
+    if (!input.orderId) {
+      throw new PaymentException(
+        'PAYMENT_NOT_FOUND',
+        'paymentId or orderId is required.',
+      );
+    }
+
+    const payment = await this.prisma.payment.findFirst({
+      where: {
+        orderId: input.orderId,
+        provider: RAZORPAY_PROVIDER,
+        status: { in: ['CAPTURED', 'AUTHORIZED', 'REFUNDED'] },
+      },
+      orderBy: { createdAt: 'desc' },
+      include: {
+        order: { select: { id: true, orderNumber: true, paymentStatus: true } },
+      },
+    });
+    if (!payment) {
+      throw new PaymentException(
+        'PAYMENT_NOT_FOUND',
+        'No refundable Razorpay payment found for this order.',
+        HttpStatus.NOT_FOUND,
+      );
+    }
+    return payment;
+  }
+
+  private async applyRefundRecord(input: {
+    payment: PaymentRow & {
+      order: { id: string; orderNumber: string; paymentStatus?: PaymentStatus };
+    };
+    remote: RazorpayRefundRecord;
+    amountPaise: number;
+    reason: string;
+    refundLedgerId?: string;
+    idempotencyKey: string;
+  }): Promise<void> {
+    const processed =
+      input.remote.status === 'processed' || input.remote.status === 'pending';
+    const now = new Date();
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.payment.update({
+        where: { id: input.payment.id },
+        data: {
+          status: 'REFUNDED',
+          providerRefundId: input.remote.id,
+          refundAmountPaise: input.amountPaise,
+          refundedAt: now,
+          failureCode: null,
+          failureDescription: null,
+          metadata: {
+            ...((input.payment.metadata as object | null) ?? {}),
+            lastRefundStatus: input.remote.status,
+            lastRefundId: input.remote.id,
+          },
+        },
+      });
+
+      await tx.order.updateMany({
+        where: { id: input.payment.orderId },
+        data: { paymentStatus: PaymentStatus.REFUNDED },
+      });
+      await tx.invoice.updateMany({
+        where: { orderId: input.payment.orderId },
+        data: { paymentStatus: PaymentStatus.REFUNDED },
+      });
+
+      const ledgerData = {
+        customerId: input.payment.customerId,
+        orderId: input.payment.orderId,
+        paymentId: input.payment.id,
+        amount: paiseToRupees(input.amountPaise),
+        amountPaise: input.amountPaise,
+        reason: input.reason.slice(0, 300),
+        status: processed
+          ? ('APPROVED' as const)
+          : ('PENDING' as const),
+        provider: RAZORPAY_PROVIDER,
+        providerRefundId: input.remote.id,
+        providerPaymentId: input.payment.providerPaymentId,
+        idempotencyKey: input.idempotencyKey,
+        processedAt: processed ? now : null,
+        metadata: {
+          razorpayStatus: input.remote.status,
+        },
+      };
+
+      if (input.refundLedgerId) {
+        await tx.refund.update({
+          where: { id: input.refundLedgerId },
+          data: ledgerData,
+        });
+      } else {
+        const existing = await tx.refund.findFirst({
+          where: {
+            OR: [
+              { idempotencyKey: input.idempotencyKey },
+              { providerRefundId: input.remote.id },
+            ],
+          },
+        });
+        if (existing) {
+          await tx.refund.update({
+            where: { id: existing.id },
+            data: ledgerData,
+          });
+        } else {
+          await tx.refund.create({ data: ledgerData });
+        }
+      }
+    });
+  }
+
+  private async processRefundWebhook(
+    eventType: string,
+    payload: {
+      providerPaymentId: string | null;
+      providerRefundId: string | null;
+      refundAmountPaise: number | null;
+      refundStatus: string | null;
+    },
+  ): Promise<void> {
+    if (!payload.providerPaymentId && !payload.providerRefundId) {
+      this.logger.warn(`Webhook ${eventType} ignored — missing refund ids`);
+      return;
+    }
+
+    const payment = await this.prisma.payment.findFirst({
+      where: {
+        provider: RAZORPAY_PROVIDER,
+        OR: [
+          ...(payload.providerPaymentId
+            ? [{ providerPaymentId: payload.providerPaymentId }]
+            : []),
+          ...(payload.providerRefundId
+            ? [{ providerRefundId: payload.providerRefundId }]
+            : []),
+        ],
+      },
+      include: {
+        order: { select: { id: true, orderNumber: true, paymentStatus: true } },
+      },
+    });
+    if (!payment) {
+      this.logger.warn(
+        `Webhook ${eventType} for unknown payment/refund ${payload.providerPaymentId ?? payload.providerRefundId}`,
+      );
+      return;
+    }
+
+    if (eventType === 'refund.failed') {
+      await this.prisma.payment.update({
+        where: { id: payment.id },
+        data: {
+          failureCode: 'REFUND_FAILED',
+          failureDescription: 'Razorpay reported a failed refund.',
+        },
+      });
+      if (payload.providerRefundId) {
+        await this.prisma.refund.updateMany({
+          where: { providerRefundId: payload.providerRefundId },
+          data: {
+            status: 'PENDING',
+            metadata: { razorpayStatus: 'failed', eventType },
+          },
+        });
+      }
+      return;
+    }
+
+    const amountPaise =
+      payload.refundAmountPaise ??
+      payment.refundAmountPaise ??
+      payment.amountPaise;
+    const remote =
+      payload.providerRefundId != null
+        ? await this.razorpay.fetchRefund(payload.providerRefundId)
+        : {
+            id: payload.providerRefundId ?? payment.providerRefundId ?? '',
+            payment_id: payment.providerPaymentId ?? '',
+            amount: amountPaise,
+            currency: payment.currency,
+            status: payload.refundStatus ?? 'processed',
+          };
+
+    if (!remote.id) return;
+
+    await this.applyRefundRecord({
+      payment,
+      remote,
+      amountPaise: remote.amount || amountPaise,
+      reason: 'Razorpay refund webhook',
+      idempotencyKey: `webhook-refund:${remote.id}`,
+    });
+  }
+
+  private async toAdminPaymentDetail(paymentId: string) {
+    const payment = await this.prisma.payment.findUnique({
+      where: { id: paymentId },
+      include: {
+        order: {
+          select: {
+            id: true,
+            orderNumber: true,
+            paymentStatus: true,
+            orderStatus: true,
+            grandTotal: true,
+          },
+        },
+        customer: {
+          select: { id: true, fullName: true, phone: true },
+        },
+        refunds: {
+          orderBy: { createdAt: 'desc' },
+          take: 20,
+        },
+      },
+    });
+    if (!payment || payment.provider !== RAZORPAY_PROVIDER) {
+      throw new PaymentException(
+        'PAYMENT_NOT_FOUND',
+        'Payment not found.',
+        HttpStatus.NOT_FOUND,
+      );
+    }
+
+    const webhooks = await this.prisma.paymentWebhookEvent.findMany({
+      where: {
+        OR: [
+          { paymentId: payment.id },
+          { providerOrderId: payment.providerOrderId },
+          ...(payment.providerPaymentId
+            ? [{ providerPaymentId: payment.providerPaymentId }]
+            : []),
+        ],
+      },
+      orderBy: { receivedAt: 'desc' },
+      take: 30,
+      select: {
+        id: true,
+        eventType: true,
+        processingStatus: true,
+        receivedAt: true,
+        processedAt: true,
+        errorMessage: true,
+        dedupeKey: true,
+      },
+    });
+
+    return {
+      ...this.mapAdminPaymentRow(payment),
+      refunds: payment.refunds.map((refund) => ({
+        id: refund.id,
+        amount: decimalToNumber(refund.amount),
+        amountPaise: refund.amountPaise,
+        status: refund.status,
+        reason: refund.reason,
+        providerRefundId: refund.providerRefundId,
+        processedAt: refund.processedAt?.toISOString() ?? null,
+        createdAt: refund.createdAt.toISOString(),
+      })),
+      webhooks,
+    };
+  }
+
+  private mapAdminPaymentRow(payment: {
+    id: string;
+    orderId: string;
+    customerId: string;
+    provider: string;
+    providerOrderId: string;
+    providerPaymentId: string | null;
+    providerRefundId: string | null;
+    amount: unknown;
+    amountPaise: number;
+    refundAmountPaise: number | null;
+    currency: string;
+    status: GatewayPaymentStatus;
+    method: string | null;
+    failureCode: string | null;
+    failureDescription: string | null;
+    verifiedAt: Date | null;
+    capturedAt: Date | null;
+    refundedAt: Date | null;
+    createdAt: Date;
+    updatedAt: Date;
+    order?: {
+      id: string;
+      orderNumber: string;
+      paymentStatus: PaymentStatus;
+      orderStatus: OrderStatus;
+      grandTotal: unknown;
+    } | null;
+    customer?: {
+      id: string;
+      fullName: string | null;
+      phone: string;
+    } | null;
+  }) {
+    return {
+      id: payment.id,
+      orderId: payment.orderId,
+      orderNumber: payment.order?.orderNumber ?? null,
+      orderStatus: payment.order?.orderStatus ?? null,
+      orderPaymentStatus: payment.order?.paymentStatus ?? null,
+      customerId: payment.customerId,
+      customerName: payment.customer?.fullName ?? null,
+      customerPhone: payment.customer?.phone ?? null,
+      provider: payment.provider,
+      providerOrderId: payment.providerOrderId,
+      providerPaymentId: payment.providerPaymentId,
+      providerRefundId: payment.providerRefundId,
+      amount: decimalToNumber(payment.amount),
+      amountPaise: payment.amountPaise,
+      refundAmountPaise: payment.refundAmountPaise,
+      currency: payment.currency,
+      status: payment.status,
+      method: payment.method,
+      failureCode: payment.failureCode,
+      failureDescription: payment.failureDescription,
+      verifiedAt: payment.verifiedAt?.toISOString() ?? null,
+      capturedAt: payment.capturedAt?.toISOString() ?? null,
+      refundedAt: payment.refundedAt?.toISOString() ?? null,
+      createdAt: payment.createdAt.toISOString(),
+      updatedAt: payment.updatedAt.toISOString(),
+    };
   }
 }
 

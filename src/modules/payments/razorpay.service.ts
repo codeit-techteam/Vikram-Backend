@@ -39,6 +39,16 @@ export interface RazorpayPaymentRecord {
   created_at?: number | null;
 }
 
+export interface RazorpayRefundRecord {
+  id: string;
+  payment_id: string;
+  amount: number;
+  currency: string;
+  status: string;
+  notes?: Record<string, string> | null;
+  created_at?: number | null;
+}
+
 function optionalString(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null;
 }
@@ -306,6 +316,59 @@ export class RazorpayService implements OnModuleInit {
       ),
     );
     return this.toPaymentRecord(payment);
+  }
+
+  async createRefund(input: {
+    razorpayPaymentId: string;
+    amountPaise: number;
+    notes?: Record<string, string>;
+    receipt?: string;
+    speed?: 'normal' | 'optimum';
+  }): Promise<RazorpayRefundRecord> {
+    if (!Number.isSafeInteger(input.amountPaise) || input.amountPaise < 100) {
+      throw new PaymentException(
+        'INVALID_REFUND_AMOUNT',
+        'Refund amount must be at least ₹1.',
+      );
+    }
+    const refund = await this.call('refund create', () =>
+      this.getClient().payments.refund(input.razorpayPaymentId, {
+        amount: input.amountPaise,
+        notes: input.notes,
+        receipt: input.receipt?.slice(0, 40),
+        speed: input.speed ?? 'normal',
+      }),
+    );
+    return this.toRefundRecord(refund, input.razorpayPaymentId);
+  }
+
+  async fetchRefund(razorpayRefundId: string): Promise<RazorpayRefundRecord> {
+    const refund = await this.call('refund fetch', () =>
+      this.getClient().refunds.fetch(razorpayRefundId),
+    );
+    return this.toRefundRecord(refund);
+  }
+
+  private toRefundRecord(
+    raw: unknown,
+    fallbackPaymentId?: string,
+  ): RazorpayRefundRecord {
+    const refund = raw as Record<string, unknown>;
+    const notes =
+      refund.notes && typeof refund.notes === 'object'
+        ? (refund.notes as Record<string, string>)
+        : null;
+    return {
+      id: String(refund.id),
+      payment_id:
+        optionalString(refund.payment_id) ?? fallbackPaymentId ?? '',
+      amount: Number(refund.amount),
+      currency: optionalString(refund.currency) ?? RAZORPAY_CURRENCY,
+      status: String(refund.status ?? 'processed'),
+      notes,
+      created_at:
+        typeof refund.created_at === 'number' ? refund.created_at : null,
+    };
   }
 
   verifyCheckoutSignature(input: {
