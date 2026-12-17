@@ -6,10 +6,9 @@ name: bajriwala-backend
 region: blr
 services:
   - name: vikram-backend
-    github:
-      repo: codeit-techteam/Vikram-Backend
+    git:
+      repo_clone_url: https://github.com/codeit-techteam/Vikram-Backend.git
       branch: main
-      deploy_on_push: true
     build_command: npm ci && npm run build
     run_command: npm run start:prod
     environment_slug: node-js

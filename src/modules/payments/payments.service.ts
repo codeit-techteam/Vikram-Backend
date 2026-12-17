@@ -518,7 +518,7 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
         ],
       },
     });
-    if (existingLedger?.providerRefundId && payment.status === 'REFUNDED') {
+    if (existingLedger?.providerRefundId) {
       return this.toAdminPaymentDetail(payment.id);
     }
 

@@ -11,7 +11,7 @@ import {
   MaxLength,
   Min,
 } from 'class-validator';
-import { GatewayPaymentStatus } from '../../../generated/prisma/client';
+import { GatewayPaymentStatus } from '../../../../generated/prisma/client';
 
 export class AdminPaymentsQueryDto {
   @ApiPropertyOptional({ example: 1 })

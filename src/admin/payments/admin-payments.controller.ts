@@ -85,7 +85,7 @@ export class AdminPaymentsController {
     await this.auditService.log({
       adminUserId: admin.id,
       adminEmail: admin.email,
-      action: 'RECONCILE',
+      action: 'UPDATE',
       resource: 'Payment',
       resourceId: id,
     });
