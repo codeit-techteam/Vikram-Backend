@@ -290,6 +290,7 @@ describe('PaymentsService', () => {
           return 'Bajriwala';
         }),
       } as never,
+      { get: jest.fn() } as never,
     );
   };
 

@@ -12,7 +12,7 @@ import {
   calculateEarnPoints,
   calculateMaxRedeemablePoints,
 } from '../loyalty/loyalty.constants';
-import { decimalToNumber } from '../../common/shopping/pricing.util';
+import { decimalToNumber, toMoney } from '../../common/shopping/pricing.util';
 import { CoverageService } from '../coverage/coverage.service';
 import { DeliveryService } from '../delivery/delivery.service';
 import { DeliveryPricingService } from '../delivery/delivery-pricing.service';
@@ -160,13 +160,14 @@ export class CheckoutService {
     const freeBikeDeliveriesRemaining = priced.freeBikeDeliveriesRemaining ?? 0;
     const freeDeliveryApplied = !thresholdFree && priced.freeDeliveryApplied;
 
-    const orderValueBeforeLoyalty =
+    const orderValueBeforeLoyalty = toMoney(
       cart.subtotal +
-      cart.gstAmount +
-      deliveryCharge +
-      loadingCharges +
-      unloadingCharges -
-      membershipDiscount;
+        cart.gstAmount +
+        deliveryCharge +
+        loadingCharges +
+        unloadingCharges -
+        membershipDiscount,
+    );
 
     const maxRedeemablePoints = calculateMaxRedeemablePoints(
       orderValueBeforeLoyalty,
@@ -197,9 +198,8 @@ export class CheckoutService {
       loyaltyMessage = preview.message;
     }
 
-    const adjustedGrandTotal = Math.max(
-      0,
-      orderValueBeforeLoyalty - loyaltyDiscount,
+    const adjustedGrandTotal = toMoney(
+      Math.max(0, orderValueBeforeLoyalty - loyaltyDiscount),
     );
 
     const eligibleEarnAmount = Math.max(0, cart.subtotal - membershipDiscount);

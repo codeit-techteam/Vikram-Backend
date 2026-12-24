@@ -380,6 +380,21 @@ enum RefundStatus {
   PENDING
   APPROVED
   REJECTED
+  REQUESTED
+  UNDER_REVIEW
+  INFO_REQUIRED
+  RETURN_REQUIRED
+  PICKUP_SCHEDULED
+  RECEIVED
+  INSPECTED
+  REFUND_INITIATED
+  REFUND_PROCESSING
+  REFUNDED
+  PARTIALLY_REFUNDED
+  REPLACEMENT_APPROVED
+  CANCELLED
+  FAILED
+  ESCALATED
 }
 
 enum ScheduledNotificationChannel {
@@ -747,6 +762,9 @@ enum InventoryLedgerType {
   TRANSFER
   ORDER_RESERVE
   ORDER_CONSUME
+  ORDER_RELEASE
+  RETURN_RESTOCK
+  RETURN_QUARANTINE
 }
 
 // ─── Category ────────────────────────────────────────────────────────────────
@@ -860,6 +878,7 @@ model Product {
   allowedVehicleTypes Json?           @map("allowed_vehicle_types") @db.JsonB
   specs            Json?              @db.JsonB
   gst              Decimal            @default(18) @db.Decimal(5, 2)
+  hsnCode          String?            @map("hsn_code") @db.VarChar(16)
   listingType      ProductListingType @default(STANDARD) @map("listing_type")
   displayOrder     Int                @default(0) @map("display_order")
   priority         Int                @default(0)
@@ -951,6 +970,7 @@ model ProductVariant {
   count        Int?
   quantity     Int?
   sku          String?   @unique @db.VarChar(80)
+  hsnCode      String?   @map("hsn_code") @db.VarChar(16)
   price        Decimal   @db.Decimal(12, 2)
   mrp          Decimal?  @db.Decimal(12, 2)
   bulkPrice    Decimal?  @map("bulk_price") @db.Decimal(12, 2)
@@ -1339,6 +1359,7 @@ model Customer {
   expertCallbacks    ExpertCallbackRequest[]
   emergencyOrders    EmergencyOrder[]
   refunds            Refund[]
+  refundRequests     RefundRequest[]
   paymentLinks       PaymentLink[]
   payments           Payment[]
   assignedHub        Hub?                @relation("CustomerAssignedHub", fields: [assignedHubId], references: [id], onDelete: SetNull)
@@ -1808,6 +1829,7 @@ model HubInventory {
   variantId         String?  @map("variant_id") @db.Uuid
   availableQty      Int      @default(0) @map("available_qty")
   reservedQty       Int      @default(0) @map("reserved_qty")
+  damagedQty        Int      @default(0) @map("damaged_qty")
   lowStockThreshold Int      @default(10) @map("low_stock_threshold")
   minimumStock      Int      @default(0) @map("minimum_stock")
   maximumStock      Int?     @map("maximum_stock")
@@ -1980,6 +2002,9 @@ model Order {
   /// When true, a verified GST account was attached for business invoicing.
   gstInvoiceEnabled Boolean     @default(false) @map("gst_invoice_enabled")
   gstAccountId      String?     @map("gst_account_id") @db.Uuid
+  stockReservedAt   DateTime?   @map("stock_reserved_at")
+  stockReleasedAt   DateTime?   @map("stock_released_at")
+  stockConsumedAt   DateTime?   @map("stock_consumed_at")
   /// Immutable GST billing snapshot at order time (survives account edits/archive).
   gstBillingSnapshot Json?      @map("gst_billing_snapshot") @db.JsonB
   deletedAt       DateTime?     @map("deleted_at")
@@ -2005,6 +2030,8 @@ model Order {
   dispatch       HubDispatch?
   proofOfDelivery ProofOfDelivery?
   refunds         Refund[]
+  refundRequests  RefundRequest[]
+  creditNotes     CreditNote[]
   paymentLinks    PaymentLink[]
   payments        Payment[]
   bulkEnquiries   BulkEnquiry[] @relation("BulkEnquiryConvertedOrder")
@@ -2054,6 +2081,7 @@ model OrderItem {
   unitPrice    Decimal  @map("unit_price") @db.Decimal(12, 2)
   mrp          Decimal? @db.Decimal(12, 2)
   gst          Decimal  @default(0) @db.Decimal(5, 2)
+  hsnCode      String?  @map("hsn_code") @db.VarChar(16)
   subtotal     Decimal  @db.Decimal(12, 2)
   createdAt    DateTime @default(now()) @map("created_at")
 
@@ -2139,6 +2167,7 @@ model Payment {
   order    Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
   customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
   refunds  Refund[]
+  refundRequests RefundRequest[]
 
   @@index([orderId, status])
   @@index([customerId, status])
@@ -2238,11 +2267,15 @@ model Invoice {
   financialSnapshot  Json?     @map("financial_snapshot") @db.JsonB
   pdfPath            String?   @map("pdf_path") @db.VarChar(500)
   pdfGeneratedAt     DateTime? @map("pdf_generated_at")
+  verificationToken  String?   @unique @map("verification_token") @db.VarChar(80)
+  gstCompliant       Boolean   @default(false) @map("gst_compliant")
+  companySnapshot    Json?     @map("company_snapshot") @db.JsonB
   deletedAt          DateTime? @map("deleted_at")
   createdAt        DateTime       @default(now()) @map("created_at")
   updatedAt        DateTime       @updatedAt @map("updated_at")
 
   order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  creditNotes CreditNote[]
 
   @@index([invoiceNumber])
   @@index([invoiceDate(sort: Desc)])
@@ -2257,6 +2290,22 @@ model OrderNumberSequence {
   updatedAt DateTime @updatedAt @map("updated_at")
 
   @@map("order_number_sequences")
+}
+
+model InvoiceNumberSequence {
+  year      Int      @id
+  lastValue Int      @default(0) @map("last_value")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("invoice_number_sequences")
+}
+
+model CreditNoteNumberSequence {
+  year      Int      @id
+  lastValue Int      @default(0) @map("last_value")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("credit_note_number_sequences")
 }
 
 // ─── Review ──────────────────────────────────────────────────────────────────
@@ -2480,6 +2529,7 @@ model Refund {
   customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
   order    Order?   @relation(fields: [orderId], references: [id], onDelete: SetNull)
   payment  Payment? @relation(fields: [paymentId], references: [id], onDelete: SetNull)
+  refundRequest RefundRequest?
 
   @@index([customerId, status, createdAt(sort: Desc)])
   @@index([orderId])
@@ -3882,4 +3932,201 @@ model DeliveryLoadingRule {
 
   @@index([logisticsType, active, priority])
   @@map("delivery_loading_rules")
+}
+
+// ─── Business / tax configuration ────────────────────────────────────────────
+
+model BusinessProfile {
+  id              String   @id @default("default") @db.VarChar(40)
+  legalName       String   @map("legal_name") @db.VarChar(200)
+  tradeName       String?  @map("trade_name") @db.VarChar(200)
+  gstin           String?  @db.VarChar(15)
+  pan             String?  @db.VarChar(10)
+  addressLine1    String?  @map("address_line1") @db.VarChar(200)
+  addressLine2    String?  @map("address_line2") @db.VarChar(200)
+  city            String?  @db.VarChar(80)
+  state           String?  @db.VarChar(80)
+  stateCode       String?  @map("state_code") @db.VarChar(2)
+  pincode         String?  @db.VarChar(10)
+  phone           String?  @db.VarChar(20)
+  email           String?  @db.VarChar(200)
+  website         String?  @db.VarChar(200)
+  invoiceTerms    String?  @map("invoice_terms") @db.Text
+  refundPolicyText String? @map("refund_policy_text") @db.Text
+  updatedBy       String?  @map("updated_by") @db.VarChar(120)
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  @@map("business_profiles")
+}
+
+model RefundPolicy {
+  id                         String   @id @default("default") @db.VarChar(40)
+  requestWindowDays          Int      @default(7) @map("request_window_days")
+  allowBeforeDelivery        Boolean  @default(true) @map("allow_before_delivery")
+  allowAfterDelivery         Boolean  @default(true) @map("allow_after_delivery")
+  requireEvidenceForDamage   Boolean  @default(true) @map("require_evidence_for_damage")
+  allowPartialRefunds        Boolean  @default(true) @map("allow_partial_refunds")
+  allowReplacement           Boolean  @default(true) @map("allow_replacement")
+  inspectionRequired         Boolean  @default(true) @map("inspection_required")
+  eligibleCategoryIds        Json?    @map("eligible_category_ids") @db.JsonB
+  nonReturnableProductIds    Json?    @map("non_returnable_product_ids") @db.JsonB
+  eligibleReasons            Json?    @map("eligible_reasons") @db.JsonB
+  policyText                 String?  @map("policy_text") @db.Text
+  updatedBy                  String?  @map("updated_by") @db.VarChar(120)
+  createdAt                  DateTime @default(now()) @map("created_at")
+  updatedAt                  DateTime @updatedAt @map("updated_at")
+
+  @@map("refund_policies")
+}
+
+enum RefundRequestStatus {
+  REQUESTED
+  UNDER_REVIEW
+  INFO_REQUIRED
+  APPROVED
+  REJECTED
+  RETURN_REQUIRED
+  PICKUP_SCHEDULED
+  RECEIVED
+  INSPECTED
+  REFUND_INITIATED
+  REFUND_PROCESSING
+  REFUNDED
+  PARTIALLY_REFUNDED
+  REPLACEMENT_APPROVED
+  CANCELLED
+  FAILED
+  ESCALATED
+}
+
+enum RefundPreferredResolution {
+  REFUND
+  REPLACEMENT
+  OTHER
+}
+
+model RefundRequest {
+  id                     String                    @id @default(uuid()) @db.Uuid
+  requestNumber          String                    @unique @map("request_number") @db.VarChar(30)
+  customerId             String                    @map("customer_id") @db.Uuid
+  orderId                String                    @map("order_id") @db.Uuid
+  paymentId              String?                   @map("payment_id") @db.Uuid
+  refundId               String?                   @unique @map("refund_id") @db.Uuid
+  status                 RefundRequestStatus       @default(REQUESTED)
+  reasonCode             String                    @map("reason_code") @db.VarChar(60)
+  description            String?                   @db.Text
+  preferredResolution    RefundPreferredResolution @default(REFUND) @map("preferred_resolution")
+  requestedAmount        Decimal                   @map("requested_amount") @db.Decimal(12, 2)
+  approvedAmount         Decimal?                  @map("approved_amount") @db.Decimal(12, 2)
+  currency               String                    @default("INR") @db.VarChar(3)
+  assignedAdminId        String?                   @map("assigned_admin_id") @db.Uuid
+  priority               String                    @default("NORMAL") @db.VarChar(20)
+  customerVisibleRemarks String?                   @map("customer_visible_remarks") @db.Text
+  internalNotes          String?                   @map("internal_notes") @db.Text
+  rejectReason           String?                   @map("reject_reason") @db.VarChar(500)
+  inspectionNotes        String?                   @map("inspection_notes") @db.Text
+  inspectionAcceptedQty  Int?                      @map("inspection_accepted_qty")
+  inspectionDamagedQty   Int?                      @map("inspection_damaged_qty")
+  inspectionMissingQty   Int?                      @map("inspection_missing_qty")
+  pickupScheduledAt      DateTime?                 @map("pickup_scheduled_at")
+  receivedAt             DateTime?                 @map("received_at")
+  inspectedAt            DateTime?                 @map("inspected_at")
+  providerRefundId       String?                   @map("provider_refund_id") @db.VarChar(80)
+  providerStatus         String?                   @map("provider_status") @db.VarChar(40)
+  manualTransferRef      String?                   @map("manual_transfer_ref") @db.VarChar(120)
+  manualTransferEvidence String?                   @map("manual_transfer_evidence") @db.VarChar(500)
+  refundDestination      Json?                     @map("refund_destination") @db.JsonB
+  idempotencyKey         String?                   @unique @map("idempotency_key") @db.VarChar(120)
+  createdAt              DateTime                  @default(now()) @map("created_at")
+  updatedAt              DateTime                  @updatedAt @map("updated_at")
+
+  customer Customer            @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  order    Order               @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  payment  Payment?            @relation(fields: [paymentId], references: [id], onDelete: SetNull)
+  refund   Refund?             @relation(fields: [refundId], references: [id], onDelete: SetNull)
+  items    RefundRequestItem[]
+  events   RefundRequestEvent[]
+  evidence RefundEvidence[]
+  creditNotes CreditNote[]
+
+  @@index([customerId, createdAt(sort: Desc)])
+  @@index([orderId])
+  @@index([status, createdAt(sort: Desc)])
+  @@index([assignedAdminId])
+  @@map("refund_requests")
+}
+
+model RefundRequestItem {
+  id               String  @id @default(uuid()) @db.Uuid
+  refundRequestId  String  @map("refund_request_id") @db.Uuid
+  orderItemId      String  @map("order_item_id") @db.Uuid
+  productId        String  @map("product_id") @db.Uuid
+  variantId        String? @map("variant_id") @db.Uuid
+  quantity         Int
+  unitPrice        Decimal @map("unit_price") @db.Decimal(12, 2)
+  gstPercent       Decimal @map("gst_percent") @db.Decimal(5, 2)
+  requestedAmount  Decimal @map("requested_amount") @db.Decimal(12, 2)
+  approvedQuantity Int?    @map("approved_quantity")
+  restockedQty     Int     @default(0) @map("restocked_qty")
+  quarantinedQty   Int     @default(0) @map("quarantined_qty")
+
+  refundRequest RefundRequest @relation(fields: [refundRequestId], references: [id], onDelete: Cascade)
+
+  @@index([refundRequestId])
+  @@index([orderItemId])
+  @@map("refund_request_items")
+}
+
+model RefundRequestEvent {
+  id               String              @id @default(uuid()) @db.Uuid
+  refundRequestId  String              @map("refund_request_id") @db.Uuid
+  status           RefundRequestStatus
+  actor            String              @db.VarChar(120)
+  actorRole        String              @map("actor_role") @db.VarChar(40)
+  remarks          String?             @db.Text
+  customerVisible  Boolean             @default(true) @map("customer_visible")
+  createdAt        DateTime            @default(now()) @map("created_at")
+
+  refundRequest RefundRequest @relation(fields: [refundRequestId], references: [id], onDelete: Cascade)
+
+  @@index([refundRequestId, createdAt])
+  @@map("refund_request_events")
+}
+
+model RefundEvidence {
+  id              String   @id @default(uuid()) @db.Uuid
+  refundRequestId String   @map("refund_request_id") @db.Uuid
+  fileUrl         String   @map("file_url") @db.VarChar(2000)
+  storageKey      String?  @map("storage_key") @db.VarChar(500)
+  mimeType        String?  @map("mime_type") @db.VarChar(80)
+  fileSize        Int?     @map("file_size")
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  refundRequest RefundRequest @relation(fields: [refundRequestId], references: [id], onDelete: Cascade)
+
+  @@index([refundRequestId])
+  @@map("refund_evidence")
+}
+
+model CreditNote {
+  id               String   @id @default(uuid()) @db.Uuid
+  creditNoteNumber String   @unique @map("credit_note_number") @db.VarChar(40)
+  invoiceId        String   @map("invoice_id") @db.Uuid
+  orderId          String   @map("order_id") @db.Uuid
+  refundRequestId  String?  @map("refund_request_id") @db.Uuid
+  amount           Decimal  @db.Decimal(12, 2)
+  gstAmount        Decimal  @default(0) @map("gst_amount") @db.Decimal(12, 2)
+  reason           String   @db.VarChar(300)
+  pdfPath          String?  @map("pdf_path") @db.VarChar(500)
+  issuedAt         DateTime @default(now()) @map("issued_at")
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  invoice       Invoice        @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  order         Order          @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  refundRequest RefundRequest? @relation(fields: [refundRequestId], references: [id], onDelete: SetNull)
+
+  @@index([orderId])
+  @@index([invoiceId])
+  @@map("credit_notes")
 }

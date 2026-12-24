@@ -216,7 +216,51 @@ export class CartService {
   /** Used by checkout / order placement — fresh DB read, no cache. */
   async getCartForCheckout(customerId: string): Promise<CartResponseDto> {
     const cart = await this.ensureCart(customerId);
+    await this.repriceCartFromCatalog(cart.id);
     return this.buildCartResponse(cart.id);
+  }
+
+  /** Refresh stored cart line prices from the live catalog before checkout. */
+  private async repriceCartFromCatalog(cartId: string) {
+    const items = await this.prisma.cartItem.findMany({
+      where: { cartId },
+      include: {
+        product: true,
+      },
+    });
+    for (const item of items) {
+      const product = item.product;
+      if (!product || product.deletedAt) continue;
+      const variant = item.variantId
+        ? await this.prisma.productVariant.findFirst({
+            where: { id: item.variantId, deletedAt: null, isActive: true },
+          })
+        : null;
+      const { unitPrice, bulkDiscount } = this.resolveUnitPrice(
+        product,
+        variant,
+        item.quantity,
+      );
+      const unitRetail = variant
+        ? decimalToNumber(variant.price)
+        : decimalToNumber(product.retailPrice);
+      const gstPercent = decimalToNumber(product.gst);
+      const line = calculateLinePricing({
+        unitPrice,
+        quantity: item.quantity,
+        gstPercent,
+      });
+      const lineBulkDiscount = toMoney((unitRetail - unitPrice) * item.quantity);
+      await this.prisma.cartItem.update({
+        where: { id: item.id },
+        data: {
+          price: line.price,
+          gst: line.gst,
+          subtotal: line.lineSubtotal,
+          bulkDiscount: bulkDiscount > 0 ? lineBulkDiscount : 0,
+        },
+      });
+    }
   }
 
   private async ensureCart(customerId: string) {
@@ -450,8 +494,8 @@ export class CartService {
       const price = decimalToNumber(item.price);
       const gst = decimalToNumber(item.gst);
       const subtotal = decimalToNumber(item.subtotal);
-      const gstAmount = Math.round(((subtotal * gst) / 100) * 100) / 100;
-      const lineTotal = Math.round((subtotal + gstAmount) * 100) / 100;
+      const gstAmount = toMoney((subtotal * gst) / 100);
+      const lineTotal = toMoney(subtotal + gstAmount);
       const matchedVariant = item.variantId
         ? item.product.variants.find((v) => v.id === item.variantId)
         : item.product.variants[0];
@@ -485,6 +529,7 @@ export class CartService {
           name: item.product.name,
           brand: item.product.brand,
           sku: matchedVariant?.sku ?? item.product.sku,
+          hsnCode: item.product.hsnCode ?? null,
           category: item.product.category?.name ?? null,
           productType: item.product.productType ?? null,
           grade: item.product.grade ?? null,

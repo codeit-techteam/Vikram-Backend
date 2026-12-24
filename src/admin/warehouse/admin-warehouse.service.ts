@@ -1018,6 +1018,7 @@ export class AdminWarehouseService {
     adjustmentType?: 'SET' | 'INCREASE' | 'DECREASE';
     adjustmentQty?: number;
     reason?: string;
+    referenceNo?: string;
     idempotencyKey?: string;
     lowStockThreshold?: number;
     minimumStock?: number;
@@ -1059,7 +1060,9 @@ export class AdminWarehouseService {
       params.adjustmentQty !== undefined &&
       (!Number.isInteger(params.adjustmentQty) || params.adjustmentQty < 0)
     ) {
-      throw new BadRequestException('Adjustment quantity must be a whole number >= 0');
+      throw new BadRequestException(
+        'Adjustment quantity must be a whole number >= 0',
+      );
     }
     if (
       (params.adjustmentType === 'INCREASE' ||
@@ -1164,11 +1167,12 @@ export class AdminWarehouseService {
             reason: params.reason ?? 'DISCREPANCY_CORRECTION',
             adminUserId: params.actorId ?? null,
             idempotencyKey: params.idempotencyKey ?? null,
-            referenceNo: params.idempotencyKey ?? `ADJ-${Date.now()}`,
+            referenceNo:
+              params.referenceNo?.trim() ||
+              params.idempotencyKey ||
+              `ADJ-${Date.now()}`,
             remarks:
-              params.remarks ??
-              params.reason ??
-              'Warehouse stock adjustment',
+              params.remarks ?? params.reason ?? 'Warehouse stock adjustment',
             createdBy: params.actorName,
           },
         });

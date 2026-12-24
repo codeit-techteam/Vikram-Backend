@@ -36,6 +36,9 @@ import { OrdersModule } from './modules/orders/orders.module';
 import { OrderTrackingModule } from './modules/order-tracking/order-tracking.module';
 import { InvoiceModule } from './modules/invoice/invoice.module';
 import { PaymentsModule } from './modules/payments/payments.module';
+import { InventoryModule } from './modules/inventory/inventory.module';
+import { BusinessConfigModule } from './modules/business/business-config.module';
+import { RefundsModule } from './modules/refunds/refunds.module';
 import { ReviewsModule } from './modules/reviews/reviews.module';
 import { SupportModule } from './modules/support/support.module';
 import { CustomerProfileModule } from './modules/customer-profile/customer-profile.module';
@@ -119,6 +122,9 @@ import { PushModule } from './modules/push/push.module';
     OrderTrackingModule,
     InvoiceModule,
     PaymentsModule,
+    InventoryModule,
+    BusinessConfigModule,
+    RefundsModule,
     ReviewsModule,
     SupportModule,
     LoyaltyModule,

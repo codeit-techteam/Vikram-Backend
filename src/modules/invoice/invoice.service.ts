@@ -20,6 +20,9 @@ import { InvoiceResponseDto } from './dto/invoice-response.dto';
 import { InvoiceListItemDto } from './dto/invoice-list.dto';
 import { InvoicePdfService } from './invoice-pdf.service';
 import { InvoiceStorageService } from './invoice-storage.service';
+import { BusinessConfigService } from '../business/business-config.service';
+import { createInvoiceVerificationToken, parseInvoiceVerificationToken } from './invoice-verification.util';
+import QRCode from 'qrcode';
 import type {
   GstInvoiceData,
   InvoiceAddress,
@@ -78,6 +81,7 @@ export class InvoiceService {
     private readonly pdfService: InvoicePdfService,
     private readonly storageService: InvoiceStorageService,
     private readonly emailService: EmailService,
+    private readonly businessConfig: BusinessConfigService,
   ) {}
 
   async getInvoice(
@@ -380,8 +384,75 @@ export class InvoiceService {
   }
 
   private async ensureInvoice(order: OrderWithRelations) {
-    if (order.invoice) return order.invoice;
+    this.assertInvoiceEligible(order);
+    if (order.invoice) {
+      if (!order.invoice.verificationToken) {
+        const token = createInvoiceVerificationToken(
+          order.invoice.id,
+          this.verificationSecret(),
+        );
+        return this.prisma.invoice.update({
+          where: { id: order.invoice.id },
+          data: { verificationToken: token, pdfPath: null },
+        });
+      }
+      return order.invoice;
+    }
     return this.generateInvoice(order);
+  }
+
+  private assertInvoiceEligible(order: {
+    orderStatus: string;
+    paymentMethod: string;
+    paymentStatus: string;
+  }) {
+    if (
+      order.paymentMethod === 'RAZORPAY' &&
+      order.paymentStatus !== 'PAID' &&
+      order.paymentStatus !== 'REFUNDED'
+    ) {
+      throw new BadRequestException(
+        'Invoice is available after online payment is confirmed.',
+      );
+    }
+  }
+
+  private verificationSecret() {
+    return (
+      this.configService.get<string>('invoice.verificationSecret') ||
+      this.configService.get<string>('jwt.secret') ||
+      'dev-invoice-secret'
+    );
+  }
+
+  async verifyPublicToken(token: string) {
+    const parsed = parseInvoiceVerificationToken(
+      token,
+      this.verificationSecret(),
+    );
+    if (!parsed) {
+      return { valid: false, reason: 'Invalid or tampered verification token.' };
+    }
+    const invoice = await this.prisma.invoice.findFirst({
+      where: {
+        id: parsed.invoiceId,
+        verificationToken: token,
+        deletedAt: null,
+      },
+      include: { order: { select: { orderNumber: true } } },
+    });
+    if (!invoice) {
+      return { valid: false, reason: 'Invoice record was not found.' };
+    }
+    return {
+      valid: invoice.status !== InvoiceStatus.CANCELLED,
+      invoiceNumber: invoice.invoiceNumber,
+      orderNumber: invoice.order.orderNumber,
+      invoiceDate: invoice.invoiceDate.toISOString(),
+      status: invoice.status,
+      gstCompliant: invoice.gstCompliant,
+      grandTotal: decimalToNumber(invoice.grandTotal),
+    };
   }
 
   private async getOrGeneratePdf(
@@ -403,6 +474,14 @@ export class InvoiceService {
     order: OrderForPdf,
   ): Promise<{ buffer: Buffer; filename: string }> {
     const gstData = this.buildGstInvoiceData(invoice, order);
+    if (gstData.verificationUrl) {
+      gstData.qrPng = await QRCode.toBuffer(gstData.verificationUrl, {
+        type: 'png',
+        margin: 1,
+        width: 180,
+        errorCorrectionLevel: 'M',
+      });
+    }
     const buffer = await this.pdfService.generatePdf(gstData);
     const pdfPath = await this.storageService.savePdf(invoice.id, buffer);
 
@@ -416,6 +495,7 @@ export class InvoiceService {
 
   private buildGstInvoiceData(
     invoice: {
+      id?: string;
       invoiceNumber: string;
       invoiceDate: Date;
       status: InvoiceStatus;
@@ -430,6 +510,9 @@ export class InvoiceService {
       itemsSnapshot: unknown;
       addressSnapshot: unknown;
       financialSnapshot: unknown;
+      verificationToken?: string | null;
+      gstCompliant?: boolean;
+      companySnapshot?: unknown;
     },
     order: OrderForPdf,
   ): GstInvoiceData {
@@ -439,7 +522,7 @@ export class InvoiceService {
     );
     const loyaltyPointValue = this.configService.get<number>(
       'invoice.loyaltyPointValue',
-      1,
+      0.01,
     );
 
     const customerSnapshot =
@@ -465,6 +548,8 @@ export class InvoiceService {
         unitPrice: decimalToNumber(item.unitPrice),
         gst: decimalToNumber(item.gst),
         subtotal: decimalToNumber(item.subtotal),
+        sku: item.sku,
+        hsnCode: item.hsnCode ?? null,
         discount: 0,
       }));
 
@@ -473,24 +558,41 @@ export class InvoiceService {
     const gstAmount = decimalToNumber(invoice.gstAmount);
     const taxBreakdown = calculateTaxBreakdown(gstAmount, interState);
 
+    const seller = (invoice.companySnapshot as Record<string, string> | null) ?? null;
+    const verifyBase =
+      this.configService.get<string>('invoice.verifyBaseUrl') ||
+      this.configService.get<string>('app.publicWebsiteUrl') ||
+      '';
+    const verificationUrl =
+      invoice.verificationToken && verifyBase
+        ? `${verifyBase.replace(/\/$/, '')}/verify/invoice/${invoice.verificationToken}`
+        : null;
+
     return {
       company: {
-        name: this.configService.get<string>('company.name', 'Bajriwala'),
-        gstin: this.configService.get<string>('company.gstin', ''),
-        addressLine1: this.configService.get<string>(
-          'company.addressLine1',
-          '',
-        ),
-        addressLine2: this.configService.get<string>(
-          'company.addressLine2',
-          '',
-        ),
-        city: this.configService.get<string>('company.city', ''),
-        state: companyState,
-        pincode: this.configService.get<string>('company.pincode', ''),
-        phone: this.configService.get<string>('company.phone', ''),
-        email: this.configService.get<string>('company.email', ''),
-        website: this.configService.get<string>('company.website', ''),
+        name:
+          seller?.legalName ||
+          this.configService.get<string>('company.name', 'Bajriwala'),
+        gstin:
+          seller?.gstin || this.configService.get<string>('company.gstin', ''),
+        addressLine1:
+          seller?.addressLine1 ||
+          this.configService.get<string>('company.addressLine1', ''),
+        addressLine2:
+          seller?.addressLine2 ||
+          this.configService.get<string>('company.addressLine2', ''),
+        city: seller?.city || this.configService.get<string>('company.city', ''),
+        state: seller?.state || companyState,
+        pincode:
+          seller?.pincode ||
+          this.configService.get<string>('company.pincode', ''),
+        phone:
+          seller?.phone || this.configService.get<string>('company.phone', ''),
+        email:
+          seller?.email || this.configService.get<string>('company.email', ''),
+        website:
+          seller?.website ||
+          this.configService.get<string>('company.website', ''),
       },
       invoiceNumber: invoice.invoiceNumber,
       invoiceDate: invoice.invoiceDate.toISOString(),
@@ -528,10 +630,17 @@ export class InvoiceService {
       grandTotal: decimalToNumber(invoice.grandTotal),
       paymentMethod: invoice.paymentMethod,
       paymentStatus: invoice.paymentStatus,
-      termsAndConditions: this.configService.get<string>(
-        'invoice.termsAndConditions',
-        '',
-      ),
+      termsAndConditions:
+        seller?.invoiceTerms ||
+        this.configService.get<string>('invoice.termsAndConditions', ''),
+      gstCompliant: Boolean(invoice.gstCompliant),
+      gstIssues: invoice.gstCompliant
+        ? []
+        : ['Seller GST configuration is incomplete. This document is not a GST tax invoice.'],
+      verificationUrl,
+      loadingCharges: decimalToNumber((order as { loadingCharges?: unknown }).loadingCharges ?? 0),
+      unloadingCharges: decimalToNumber((order as { unloadingCharges?: unknown }).unloadingCharges ?? 0),
+      placeOfSupply: addressSnapshot.state ?? null,
     };
   }
 
@@ -708,15 +817,17 @@ export class InvoiceService {
   }
 
   private async generateInvoice(order: OrderWithRelations) {
+    this.assertInvoiceEligible(order);
     const year = new Date().getFullYear();
     const seq = await this.nextInvoiceSequence(year);
     const invoiceNumber = `INV-${year}-${String(seq).padStart(6, '0')}`;
     const loyaltyPointValue = this.configService.get<number>(
       'invoice.loyaltyPointValue',
-      1,
+      0.01,
     );
-
-    return this.prisma.invoice.create({
+    const seller = await this.businessConfig.getSellerProfile();
+    const gstCompliant = this.businessConfig.isGstCompliant(seller);
+    const created = await this.prisma.invoice.create({
       data: {
         orderId: order.id,
         invoiceNumber,
@@ -732,9 +843,13 @@ export class InvoiceService {
         grandTotal: decimalToNumber(order.grandTotal),
         paymentMethod: order.paymentMethod,
         paymentStatus: order.paymentStatus,
+        gstCompliant,
+        companySnapshot: seller as unknown as Prisma.InputJsonValue,
         customerSnapshot: this.buildCustomerSnapshot(order),
         itemsSnapshot: order.items.map((item) => ({
           name: item.name,
+          sku: item.sku,
+          hsnCode: item.hsnCode ?? null,
           quantity: item.quantity,
           unit: item.unit,
           unitPrice: decimalToNumber(item.unitPrice),
@@ -761,18 +876,22 @@ export class InvoiceService {
         }) as unknown as Prisma.InputJsonValue,
       },
     });
+    const token = createInvoiceVerificationToken(
+      created.id,
+      this.verificationSecret(),
+    );
+    return this.prisma.invoice.update({
+      where: { id: created.id },
+      data: { verificationToken: token },
+    });
   }
 
   private async nextInvoiceSequence(year: number): Promise<number> {
-    const last = await this.prisma.invoice.findFirst({
-      where: { invoiceNumber: { startsWith: `INV-${year}-` } },
-      orderBy: { invoiceNumber: 'desc' },
-      select: { invoiceNumber: true },
+    const seq = await this.prisma.invoiceNumberSequence.upsert({
+      where: { year },
+      create: { year, lastValue: 1 },
+      update: { lastValue: { increment: 1 } },
     });
-
-    if (!last) return 1;
-    const parts = last.invoiceNumber.split('-');
-    const n = parseInt(parts[2] ?? '0', 10);
-    return Number.isFinite(n) ? n + 1 : 1;
+    return seq.lastValue;
   }
 }

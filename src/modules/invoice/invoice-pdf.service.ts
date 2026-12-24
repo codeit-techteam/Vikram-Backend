@@ -43,17 +43,36 @@ export class InvoicePdfService {
       .fontSize(22)
       .font('Helvetica-Bold')
       .fillColor('#1a1a1a')
-      .text('TAX INVOICE', left, doc.y, { align: 'center', width: pageWidth });
+      .text(data.gstCompliant ? 'TAX INVOICE' : 'INVOICE', left, doc.y, {
+        align: 'center',
+        width: pageWidth,
+      });
 
     doc.moveDown(0.5);
     doc
       .fontSize(10)
       .font('Helvetica')
       .fillColor('#666666')
-      .text('GST Compliant Invoice', left, doc.y, {
-        align: 'center',
-        width: pageWidth,
-      });
+      .text(
+        data.gstCompliant
+          ? 'GST Tax Invoice'
+          : 'Not a GST tax invoice — seller tax configuration is incomplete',
+        left,
+        doc.y,
+        {
+          align: 'center',
+          width: pageWidth,
+        },
+      );
+    if (!data.gstCompliant && data.gstIssues?.length) {
+      doc
+        .fontSize(8)
+        .fillColor('#b45309')
+        .text(data.gstIssues.join(' '), left, doc.y, {
+          align: 'center',
+          width: pageWidth,
+        });
+    }
 
     doc.moveDown(1.2);
 
@@ -142,19 +161,31 @@ export class InvoicePdfService {
 
     this.drawTotals(doc, data, left, totalsTop, totalsWidth);
 
-    doc
-      .rect(qrX, totalsTop, qrSize, qrSize)
-      .strokeColor('#cccccc')
-      .lineWidth(1)
-      .stroke();
-    doc
-      .fontSize(8)
-      .fillColor('#999999')
-      .font('Helvetica')
-      .text('QR Code\n(Placeholder)', qrX, totalsTop + qrSize / 2 - 12, {
-        width: qrSize,
-        align: 'center',
-      });
+    if (data.qrPng) {
+      doc.image(data.qrPng, qrX, totalsTop, { width: qrSize, height: qrSize });
+      doc
+        .fontSize(7)
+        .fillColor('#666666')
+        .font('Helvetica')
+        .text('Scan to verify invoice', qrX, totalsTop + qrSize + 4, {
+          width: qrSize,
+          align: 'center',
+        });
+    } else {
+      doc
+        .rect(qrX, totalsTop, qrSize, qrSize)
+        .strokeColor('#cccccc')
+        .lineWidth(1)
+        .stroke();
+      doc
+        .fontSize(8)
+        .fillColor('#999999')
+        .font('Helvetica')
+        .text('Verification\nunavailable', qrX, totalsTop + qrSize / 2 - 12, {
+          width: qrSize,
+          align: 'center',
+        });
+    }
 
     doc.y = Math.max(doc.y, totalsTop + qrSize + 10);
     doc.moveDown(1.5);
@@ -288,10 +319,17 @@ export class InvoicePdfService {
       x = left + 4;
       doc.text(String(index + 1), x, y + 6, { width: cols.sno - 4 });
       x += cols.sno;
-      doc.text(`${item.name} (${item.unit})`, x, y + 6, {
-        width: cols.desc - 4,
-        ellipsis: true,
-      });
+      doc.text(
+        `${item.name} (${item.unit})${item.sku ? ` · ${item.sku}` : ''}${
+          item.hsnCode ? ` · HSN ${item.hsnCode}` : ''
+        }`,
+        x,
+        y + 6,
+        {
+          width: cols.desc - 4,
+          ellipsis: true,
+        },
+      );
       x += cols.desc;
       doc.text(String(item.quantity), x, y + 6, {
         width: cols.qty - 4,
@@ -346,13 +384,22 @@ export class InvoicePdfService {
     const valueX = left + width - 100;
     let y = top;
 
+    const loyalty = data.loyaltyRedeemedAmount || 0;
+    const membership = data.membershipDiscount || 0;
+    const bulk = data.bulkDiscount || 0;
+    const otherDiscount = Math.max(
+      0,
+      (data.discountAmount || 0) - loyalty - membership - bulk,
+    );
     const rows: Array<[string, number, boolean?]> = [
       ['Subtotal', data.subtotal],
-      ['Discount', -data.discountAmount],
       ['Delivery Charges', data.deliveryCharge],
-      ['Loyalty Redeemed', -data.loyaltyRedeemedAmount],
-      ['Membership Discount', -data.membershipDiscount],
-      ['Bulk Discount', -data.bulkDiscount],
+      ['Loading Charges', data.loadingCharges ?? 0],
+      ['Unloading Charges', data.unloadingCharges ?? 0],
+      ['Loyalty Redeemed', -loyalty],
+      ['Membership Discount', -membership],
+      ['Bulk Discount', -bulk],
+      ['Discount', -otherDiscount],
     ];
 
     doc.fontSize(9).font('Helvetica').fillColor('#333333');

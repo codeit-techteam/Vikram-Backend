@@ -23,6 +23,8 @@ import type {
 } from './dto/admin-orders.dto';
 import { mapAdminRoutingView } from '../../modules/coverage/hub-routing.logic';
 import { OrderStatus } from '../../../generated/prisma/client';
+import { OrderInventoryService } from '../../modules/inventory/order-inventory.service';
+import { RefundsService } from '../../modules/refunds/refunds.service';
 
 @Injectable()
 export class AdminOrdersService {
@@ -32,6 +34,8 @@ export class AdminOrdersService {
     private readonly loyaltyTransactionService: LoyaltyTransactionService,
     private readonly deliveryBenefitService: DeliveryBenefitService,
     private readonly deliverySlotService: DeliverySlotService,
+    private readonly orderInventory: OrderInventoryService,
+    private readonly refundsService: RefundsService,
   ) {}
 
   async findAll(query: AdminOrderQueryDto) {
@@ -322,12 +326,21 @@ export class AdminOrdersService {
     }
 
     const message = dto.remarks ?? getOrderStatusLabel(next);
-    const [updated] = await this.prisma.$transaction([
-      this.prisma.order.update({
+    const updated = await this.prisma.$transaction(async (tx) => {
+      if (next === 'DELIVERED') {
+        const items = await this.orderInventory.loadOrderItems(tx, id);
+        await this.orderInventory.consumeForOrder(tx, {
+          orderId: id,
+          hubId: order.hubId,
+          items,
+          actor: updatedBy,
+        });
+      }
+      const row = await tx.order.update({
         where: { id },
         data: { orderStatus: next },
-      }),
-      this.prisma.orderTimeline.create({
+      });
+      await tx.orderTimeline.create({
         data: {
           orderId: id,
           status: next,
@@ -336,8 +349,9 @@ export class AdminOrdersService {
           updatedBy,
           updatedByRole: 'ADMIN',
         },
-      }),
-    ]);
+      });
+      return row;
+    });
 
     this.orderEvents.emitOrderUpdated({
       orderId: updated.id,
@@ -353,17 +367,38 @@ export class AdminOrdersService {
   }
 
   async assignHub(id: string, hubId: string, updatedBy = 'ADMIN') {
-    await this.findOne(id);
-    const [updated] = await this.prisma.$transaction([
-      this.prisma.order.update({
+    const order = await this.findOne(id);
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const items = await this.orderInventory.loadOrderItems(tx, id);
+      if (order.hubId && order.hubId !== hubId) {
+        await this.orderInventory.releaseForOrder(tx, {
+          orderId: id,
+          hubId: order.hubId,
+          items,
+          actor: updatedBy,
+        });
+        await tx.order.update({
+          where: { id },
+          data: { stockReleasedAt: null },
+        });
+      }
+      if (!order.hubId || order.hubId !== hubId) {
+        await this.orderInventory.reserveForOrder(tx, {
+          orderId: id,
+          hubId,
+          items,
+          actor: updatedBy,
+        });
+      }
+      const row = await tx.order.update({
         where: { id },
         data: {
           hubId,
           orderStatus: 'HUB_ASSIGNED',
           hubAssignmentReason: 'ASSIGNED',
         },
-      }),
-      this.prisma.orderTimeline.create({
+      });
+      await tx.orderTimeline.create({
         data: {
           orderId: id,
           status: 'HUB_ASSIGNED',
@@ -372,8 +407,9 @@ export class AdminOrdersService {
           updatedBy,
           updatedByRole: 'ADMIN',
         },
-      }),
-    ]);
+      });
+      return row;
+    });
 
     this.orderEvents.emitOrderUpdated({
       orderId: updated.id,
@@ -439,17 +475,24 @@ export class AdminOrdersService {
   }
 
   async cancelOrder(id: string, dto: CancelOrderDto, updatedBy: string) {
-    await this.findOne(id);
-    const [updated] = await this.prisma.$transaction([
-      this.prisma.order.update({
+    const order = await this.findOne(id);
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const items = await this.orderInventory.loadOrderItems(tx, id);
+      await this.orderInventory.releaseForOrder(tx, {
+        orderId: id,
+        hubId: order.hubId,
+        items,
+        actor: updatedBy,
+      });
+      const row = await tx.order.update({
         where: { id },
         data: {
           orderStatus: 'CANCELLED',
           cancelReason: dto.reason,
           cancelledAt: new Date(),
         },
-      }),
-      this.prisma.orderTimeline.create({
+      });
+      await tx.orderTimeline.create({
         data: {
           orderId: id,
           status: 'CANCELLED',
@@ -458,12 +501,17 @@ export class AdminOrdersService {
           updatedBy,
           updatedByRole: 'ADMIN',
         },
-      }),
-    ]);
+      });
+      return row;
+    });
 
     await this.loyaltyTransactionService.refundRedemptionForCancelledOrder(id);
     await this.deliveryBenefitService.restoreFreeBikeDelivery({ orderId: id });
     await this.deliverySlotService.releaseOrderReservation(id);
+    await this.refundsService.createFromPaidCancellation(
+      id,
+      dto.reason || 'Cancelled by admin',
+    );
 
     this.orderEvents.emitOrderUpdated({
       orderId: updated.id,

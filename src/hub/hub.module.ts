@@ -5,6 +5,7 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { LoyaltyModule } from '../modules/loyalty/loyalty.module';
 import { DeliveryModule } from '../modules/delivery/delivery.module';
 import { InvoiceModule } from '../modules/invoice/invoice.module';
+import { RefundsModule } from '../modules/refunds/refunds.module';
 
 // Auth
 import { HubAuthController } from './auth/hub-auth.controller';
@@ -100,6 +101,7 @@ import { DriversModule } from '../modules/drivers/drivers.module';
     LoyaltyModule,
     DeliveryModule,
     InvoiceModule,
+    RefundsModule,
     RequisitionsModule,
     VehiclesModule,
     DriversModule,

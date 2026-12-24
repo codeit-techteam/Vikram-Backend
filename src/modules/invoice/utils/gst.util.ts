@@ -33,7 +33,13 @@ export function applyTaxBreakdownToItems(
       return { ...item, gstAmount, igst: gstAmount, cgst: 0, sgst: 0 };
     }
     const half = toMoney(gstAmount / 2);
-    return { ...item, gstAmount, cgst: half, sgst: half, igst: 0 };
+    return {
+      ...item,
+      gstAmount,
+      cgst: half,
+      sgst: toMoney(gstAmount - half),
+      igst: 0,
+    };
   });
 }
 
@@ -46,7 +52,7 @@ export function calculateTaxBreakdown(
     return { cgst: 0, sgst: 0, igst: total, isInterState: true };
   }
   const half = toMoney(total / 2);
-  return { cgst: half, sgst: half, igst: 0, isInterState: false };
+  return { cgst: half, sgst: toMoney(total - half), igst: 0, isInterState: false };
 }
 
 export function buildFinancialSnapshot(order: {

@@ -131,6 +131,9 @@ import { AdminReportsService } from './reports/admin-reports.service';
 import { AdminFinanceController } from './finance/admin-finance.controller';
 import { AdminFinanceService } from './finance/admin-finance.service';
 import { AdminInvoicesController } from './invoices/admin-invoices.controller';
+import { AdminRefundsController } from './refunds/admin-refunds.controller';
+import { AdminBusinessController } from './business/admin-business.controller';
+import { RefundsModule } from '../modules/refunds/refunds.module';
 
 // Online payments (Razorpay)
 import { AdminPaymentsController } from './payments/admin-payments.controller';
@@ -191,6 +194,7 @@ import { PaymentsModule } from '../modules/payments/payments.module';
     DeliveryModule,
     BulkModule,
     PaymentsModule,
+    RefundsModule,
     RequisitionsModule,
     VehiclesModule,
     DriversModule,
@@ -238,6 +242,8 @@ import { PaymentsModule } from '../modules/payments/payments.module';
     AdminFinanceController,
     AdminPaymentsController,
     AdminInvoicesController,
+    AdminRefundsController,
+    AdminBusinessController,
     AdminSupportController,
     AdminRequisitionsController,
     WarehouseRequisitionsController,

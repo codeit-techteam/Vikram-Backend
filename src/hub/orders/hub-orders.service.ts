@@ -29,6 +29,8 @@ import type {
   HubVerifyDeliveryOtpDto,
 } from '../dto/hub.dto';
 import { DriversService } from '../../modules/drivers/drivers.service';
+import { OrderInventoryService } from '../../modules/inventory/order-inventory.service';
+import { RefundsService } from '../../modules/refunds/refunds.service';
 
 @Injectable()
 export class HubOrdersService {
@@ -43,6 +45,8 @@ export class HubOrdersService {
     private readonly orderEvents: OrderEventsService,
     private readonly configService: ConfigService,
     private readonly driversService: DriversService,
+    private readonly orderInventory: OrderInventoryService,
+    private readonly refundsService: RefundsService,
   ) {}
 
   async findAll(hubId: string, query: HubOrderQueryDto) {
@@ -322,44 +326,27 @@ export class HubOrdersService {
   }
 
   private async consumeReservedStock(hubId: string, orderId: string) {
-    const items = await this.prisma.orderItem.findMany({
-      where: { orderId },
-      select: { productId: true, quantity: true },
-    });
-
-    for (const item of items) {
-      await this.prisma.hubInventory.updateMany({
-        where: {
-          hubId,
-          productId: item.productId,
-          reservedQty: { gte: item.quantity },
-        },
-        data: {
-          reservedQty: { decrement: item.quantity },
-        },
+    await this.prisma.$transaction(async (tx) => {
+      const items = await this.orderInventory.loadOrderItems(tx, orderId);
+      await this.orderInventory.consumeForOrder(tx, {
+        orderId,
+        hubId,
+        items,
+        actor: 'HUB',
       });
-    }
+    });
   }
 
   private async releaseReservedStock(hubId: string, orderId: string) {
-    const items = await this.prisma.orderItem.findMany({
-      where: { orderId },
-      select: { productId: true, quantity: true },
-    });
-
-    for (const item of items) {
-      await this.prisma.hubInventory.updateMany({
-        where: {
-          hubId,
-          productId: item.productId,
-          reservedQty: { gte: item.quantity },
-        },
-        data: {
-          availableQty: { increment: item.quantity },
-          reservedQty: { decrement: item.quantity },
-        },
+    await this.prisma.$transaction(async (tx) => {
+      const items = await this.orderInventory.loadOrderItems(tx, orderId);
+      await this.orderInventory.releaseForOrder(tx, {
+        orderId,
+        hubId,
+        items,
+        actor: 'HUB',
       });
-    }
+    });
   }
 
   async updateStatus(
@@ -480,6 +467,13 @@ export class HubOrdersService {
     updatedBy: string,
   ) {
     await this.releaseReservedStock(hubId, orderId);
+    await this.loyaltyTransactionService.refundRedemptionForCancelledOrder(
+      orderId,
+    );
+    await this.refundsService.createFromPaidCancellation(
+      orderId,
+      dto.reason || 'Rejected by hub',
+    );
     return this.transitionOrder(
       hubId,
       orderId,
@@ -959,6 +953,10 @@ export class HubOrdersService {
     );
     await this.deliveryBenefitService.restoreFreeBikeDelivery({ orderId });
     await this.deliverySlotService.releaseOrderReservation(orderId);
+    await this.refundsService.createFromPaidCancellation(
+      orderId,
+      dto.reason || 'Cancelled by hub',
+    );
 
     return cancelled;
   }

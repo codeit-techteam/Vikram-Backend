@@ -262,6 +262,12 @@ export class OrderDetailResponseDto {
   @ApiProperty()
   deliveryCharge!: number;
 
+  @ApiPropertyOptional()
+  loadingCharges?: number;
+
+  @ApiPropertyOptional()
+  unloadingCharges?: number;
+
   @ApiProperty()
   discountAmount!: number;
 
@@ -388,6 +394,9 @@ export class OrderDetailResponseDto {
 
   @ApiProperty()
   loyaltyPointsUsed!: number;
+
+  @ApiPropertyOptional()
+  loyaltyRedeemedAmount?: number;
 
   @ApiProperty()
   membershipDiscount!: number;

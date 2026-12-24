@@ -110,6 +110,7 @@ class AdjustWarehouseInventoryDto {
   @Min(0)
   adjustmentQty?: number;
   @ApiPropertyOptional() @IsOptional() @IsString() reason?: string;
+  @ApiPropertyOptional() @IsOptional() @IsString() referenceNo?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() idempotencyKey?: string;
 }
 

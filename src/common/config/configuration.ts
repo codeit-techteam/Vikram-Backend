@@ -285,8 +285,14 @@ export default () => ({
     ),
     termsAndConditions:
       process.env.INVOICE_TERMS ??
-      '1. Goods once sold will not be taken back.\n2. Subject to local jurisdiction.\n3. E.& O.E.',
+      '1. This invoice is issued for the supply of construction materials against the referenced order.\n2. Claims for damaged, short, or incorrect goods must be raised with supporting evidence within the published return window.\n3. Legitimate claims for damaged, defective, incorrect, or missing goods are not waived by a general no-return statement.\n4. Subject to applicable Indian tax and consumer-protection law.\n5. E.& O.E.',
     emailEnabled: process.env.INVOICE_EMAIL_ENABLED === 'true',
+    verifyBaseUrl:
+      process.env.INVOICE_VERIFY_BASE_URL ??
+      process.env.PUBLIC_WEBSITE_URL ??
+      '',
+    verificationSecret:
+      process.env.INVOICE_VERIFICATION_SECRET ?? process.env.JWT_SECRET ?? '',
   },
   email: {
     enabled: process.env.EMAIL_ENABLED === 'true',

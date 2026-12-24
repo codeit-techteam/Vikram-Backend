@@ -73,8 +73,8 @@ export function computeDeliveryEtaMinutes(distanceKm: number): number {
 
 /** Customer-safe order status labels (no hub / warehouse terminology). */
 export const CUSTOMER_ORDER_STATUS_LABELS: Record<string, string> = {
-  PENDING: 'Order Confirmed',
-  CONFIRMED: 'Order Confirmed',
+  PENDING: 'Order Placed',
+  CONFIRMED: 'Confirmed',
   HUB_ASSIGNED: 'Preparing Order',
   AWAITING_HUB_ALLOCATION: 'Preparing Order',
   ACCEPTED_BY_HUB: 'Preparing Order',
@@ -92,7 +92,7 @@ export const CUSTOMER_ORDER_STATUS_LABELS: Record<string, string> = {
 
 export function getCustomerOrderStatusLabel(status: string): string {
   const key = String(status).toUpperCase();
-  return CUSTOMER_ORDER_STATUS_LABELS[key] ?? 'Order Confirmed';
+  return CUSTOMER_ORDER_STATUS_LABELS[key] ?? 'Order Placed';
 }
 
 /** Strip internal hub references from timeline copy shown to customers. */

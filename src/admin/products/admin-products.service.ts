@@ -263,6 +263,7 @@ export class AdminProductsService {
           minOrder: dto.minOrder ?? 1,
           maxOrder: dto.maxOrder,
           gst: dto.gst ?? 18,
+          hsnCode: dto.hsnCode ?? null,
           isFeatured: dto.isFeatured ?? false,
           isBestSelling: dto.isBestSelling ?? false,
           listingType: (dto.listingType as any) ?? 'STANDARD',
@@ -396,6 +397,8 @@ export class AdminProductsService {
         }),
         ...(dto.isVisible !== undefined && { isVisible: dto.isVisible }),
         ...(dto.hasVariants !== undefined && { hasVariants: dto.hasVariants }),
+        ...(dto.hsnCode !== undefined && { hsnCode: dto.hsnCode?.trim() || null }),
+        ...(dto.gst !== undefined && { gst: dto.gst }),
       },
     });
     await this.cache.invalidateProducts();

@@ -22,6 +22,7 @@ export const MEDIA_FOLDERS = {
   VEHICLE_DOCUMENTS: 'vehicles/documents',
   DELIVERY_VEHICLES: 'delivery-vehicles',
   DRIVER_DOCUMENTS: 'drivers/documents',
+  REFUND_EVIDENCE: 'refund-evidence',
 } as const;
 
 export type MediaFolder = (typeof MEDIA_FOLDERS)[keyof typeof MEDIA_FOLDERS];

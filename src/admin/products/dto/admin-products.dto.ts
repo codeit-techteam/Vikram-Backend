@@ -37,6 +37,7 @@ export class CreateProductDto {
   @ApiPropertyOptional() @IsOptional() @IsInt() minOrder?: number;
   @ApiPropertyOptional() @IsOptional() @IsInt() maxOrder?: number;
   @ApiPropertyOptional() @IsOptional() @IsNumber() gst?: number;
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(16) hsnCode?: string;
   @ApiPropertyOptional() @IsOptional() @IsBoolean() isFeatured?: boolean;
   @ApiPropertyOptional() @IsOptional() @IsBoolean() isBestSelling?: boolean;
   @ApiPropertyOptional() @IsOptional() @IsString() listingType?: string;
@@ -92,6 +93,8 @@ export class UpdateProductDto {
   @ApiPropertyOptional() @IsOptional() @IsInt() displayOrder?: number;
   @ApiPropertyOptional() @IsOptional() @IsBoolean() isVisible?: boolean;
   @ApiPropertyOptional() @IsOptional() @IsBoolean() hasVariants?: boolean;
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(16) hsnCode?: string;
+  @ApiPropertyOptional() @IsOptional() @IsNumber() gst?: number;
 }
 
 export class ProductImageItemDto {

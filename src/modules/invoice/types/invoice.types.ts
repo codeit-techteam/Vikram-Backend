@@ -19,6 +19,8 @@ export interface InvoiceAddress {
 
 export interface InvoiceLineItem {
   name: string;
+  sku?: string | null;
+  hsnCode?: string | null;
   quantity: number;
   unit: string;
   unitPrice: number;
@@ -78,4 +80,11 @@ export interface GstInvoiceData {
   paymentMethod: string;
   paymentStatus: string;
   termsAndConditions: string;
+  gstCompliant: boolean;
+  gstIssues: string[];
+  verificationUrl: string | null;
+  qrPng?: Buffer | null;
+  loadingCharges?: number;
+  unloadingCharges?: number;
+  placeOfSupply?: string | null;
 }

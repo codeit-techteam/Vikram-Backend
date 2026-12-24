@@ -5,6 +5,7 @@ import {
   OnModuleDestroy,
   OnModuleInit,
 } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 import { ConfigService } from '@nestjs/config';
 import {
   GatewayPaymentStatus,
@@ -91,6 +92,7 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
     private readonly razorpay: RazorpayService,
     private readonly ordersService: OrdersService,
     private readonly configService: ConfigService,
+    private readonly moduleRef: ModuleRef,
   ) {}
 
   onModuleInit(): void {
@@ -119,9 +121,9 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
   getPublicConfig() {
     const mode = this.razorpay.getMode();
     const configured = this.razorpay.isConfigured();
-    const problems = this.razorpay.configProblems().filter(
-      (problem) => !problem.includes('WEBHOOK_SECRET'),
-    );
+    const problems = this.razorpay
+      .configProblems()
+      .filter((problem) => !problem.includes('WEBHOOK_SECRET'));
     const modeReady =
       configured &&
       problems.every((problem) => !problem.includes('RAZORPAY_MODE'));
@@ -563,7 +565,8 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
     toDate?: string;
   }) {
     const page = query.page && query.page > 0 ? query.page : 1;
-    const limit = query.limit && query.limit > 0 ? Math.min(query.limit, 100) : 20;
+    const limit =
+      query.limit && query.limit > 0 ? Math.min(query.limit, 100) : 20;
     const createdAt =
       query.fromDate || query.toDate
         ? {
@@ -640,12 +643,12 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
       if (row.status === 'CAPTURED' || row.status === 'AUTHORIZED') {
         summary.captured += row._count._all;
         summary.amountPaiseCaptured += sum;
-      } else if (
-        row.status === 'CREATED' ||
-        row.status === 'PENDING'
-      ) {
+      } else if (row.status === 'CREATED' || row.status === 'PENDING') {
         summary.pending += row._count._all;
-      } else if (row.status === 'FAILED' || row.status === 'VERIFICATION_FAILED') {
+      } else if (
+        row.status === 'FAILED' ||
+        row.status === 'VERIFICATION_FAILED'
+      ) {
         summary.failed += row._count._all;
       } else if (row.status === 'REFUNDED') {
         summary.refunded += row._count._all;
@@ -1502,7 +1505,9 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
       const payment = await this.prisma.payment.findUnique({
         where: { id: input.paymentId },
         include: {
-          order: { select: { id: true, orderNumber: true, paymentStatus: true } },
+          order: {
+            select: { id: true, orderNumber: true, paymentStatus: true },
+          },
         },
       });
       if (!payment || payment.provider !== RAZORPAY_PROVIDER) {
@@ -1693,6 +1698,11 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
           },
         });
       }
+      await this.syncRefundRequest({
+        providerRefundId: payload.providerRefundId,
+        providerPaymentId: payment.providerPaymentId,
+        status: 'failed',
+      });
       return;
     }
 
@@ -1720,6 +1730,35 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
       reason: 'Razorpay refund webhook',
       idempotencyKey: `webhook-refund:${remote.id}`,
     });
+
+    await this.syncRefundRequest({
+      providerRefundId: remote.id,
+      providerPaymentId: payment.providerPaymentId,
+      status: remote.status,
+    });
+  }
+
+  private async syncRefundRequest(input: {
+    providerRefundId?: string | null;
+    providerPaymentId?: string | null;
+    status: string;
+  }) {
+    try {
+      const refunds = this.moduleRef.get<{
+        syncProviderRefund: (payload: {
+          providerRefundId?: string | null;
+          providerPaymentId?: string | null;
+          status: string;
+        }) => Promise<void>;
+      }>('RefundsService', { strict: false });
+      await refunds.syncProviderRefund(input);
+    } catch (error) {
+      this.logger.warn(
+        `Refund request sync skipped: ${
+          error instanceof Error ? error.message : 'unknown'
+        }`,
+      );
+    }
   }
 
   private async toAdminPaymentDetail(paymentId: string) {

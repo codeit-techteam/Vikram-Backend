@@ -71,6 +71,8 @@ import { getOrderStatusLabel } from './order-lifecycle.constants';
 import { DeliveryScheduleService } from '../delivery/delivery-schedule.service';
 import { GstService } from '../gst/gst.service';
 import { OrderEventsService } from './order-events.service';
+import { OrderInventoryService } from '../inventory/order-inventory.service';
+import { RefundsService } from '../refunds/refunds.service';
 import {
   normalizeMediaUrl,
   pickPreferredMediaUrl,
@@ -197,6 +199,10 @@ const ORDER_DETAIL_INCLUDE = {
   refunds: {
     orderBy: { createdAt: 'desc' as const },
   },
+  refundRequests: {
+    orderBy: { createdAt: 'desc' as const },
+    take: 5,
+  },
 } satisfies Prisma.OrderInclude;
 
 @Injectable()
@@ -216,6 +222,8 @@ export class OrdersService {
     private readonly deliveryScheduleService: DeliveryScheduleService,
     private readonly orderEvents: OrderEventsService,
     private readonly gstService: GstService,
+    private readonly orderInventory: OrderInventoryService,
+    private readonly refundsService: RefundsService,
   ) {}
 
   async placeOrder(
@@ -505,28 +513,6 @@ export class OrdersService {
         const hubAssignmentReason = hubCanFulfill ? 'ASSIGNED' : routing.reason;
         const hubRoutingSnapshot = routing.snapshot as Prisma.InputJsonValue;
 
-        if (hubCanFulfill && assignedHubId) {
-          for (const item of checkout.items) {
-            const reserved = await tx.hubInventory.updateMany({
-              where: {
-                hubId: assignedHubId,
-                productId: item.productId,
-                availableQty: { gte: item.quantity },
-              },
-              data: {
-                availableQty: { decrement: item.quantity },
-                reservedQty: { increment: item.quantity },
-              },
-            });
-
-            if (reserved.count === 0) {
-              throw new BadRequestException(
-                `Insufficient stock at hub for "${item.product.name}"`,
-              );
-            }
-          }
-        }
-
         const created = await tx.order.create({
           data: {
             orderNumber,
@@ -644,6 +630,8 @@ export class OrdersService {
                     .thumbnailUrl ?? null,
                 ),
                 sku: item.product.sku ?? null,
+                hsnCode:
+                  (item.product as { hsnCode?: string | null }).hsnCode ?? null,
                 brand: item.product.brand ?? null,
                 category: item.product.category ?? null,
                 productType:
@@ -713,6 +701,19 @@ export class OrdersService {
             address: true,
           },
         });
+
+        if (hubCanFulfill && assignedHubId) {
+          await this.orderInventory.reserveForOrder(tx, {
+            orderId: created.id,
+            hubId: assignedHubId,
+            items: checkout.items.map((item) => ({
+              productId: item.productId,
+              quantity: item.quantity,
+              name: item.product.name,
+            })),
+            actor: 'SYSTEM',
+          });
+        }
 
         if (selectedSlot) {
           await this.deliverySlotService.confirmReservation({
@@ -1040,25 +1041,13 @@ export class OrdersService {
       });
       if (updated.count === 0) return false;
 
-      if (order.hubId) {
-        const items = await tx.orderItem.findMany({
-          where: { orderId },
-          select: { productId: true, quantity: true },
-        });
-        for (const item of items) {
-          await tx.hubInventory.updateMany({
-            where: {
-              hubId: order.hubId,
-              productId: item.productId,
-              reservedQty: { gte: item.quantity },
-            },
-            data: {
-              availableQty: { increment: item.quantity },
-              reservedQty: { decrement: item.quantity },
-            },
-          });
-        }
-      }
+      const items = await this.orderInventory.loadOrderItems(tx, orderId);
+      await this.orderInventory.releaseForOrder(tx, {
+        orderId,
+        hubId: order.hubId,
+        items,
+        actor: 'SYSTEM',
+      });
 
       await tx.payment.updateMany({
         where: {
@@ -1343,26 +1332,13 @@ export class OrdersService {
     const cancelReason = dto.reason?.trim() || 'Cancelled by customer';
 
     await this.prisma.$transaction(async (tx) => {
-      const items = await tx.orderItem.findMany({
-        where: { orderId },
-        select: { productId: true, quantity: true },
+      const items = await this.orderInventory.loadOrderItems(tx, orderId);
+      await this.orderInventory.releaseForOrder(tx, {
+        orderId,
+        hubId: order.hubId,
+        items,
+        actor: 'CUSTOMER',
       });
-
-      if (order.hubId) {
-        for (const item of items) {
-          await tx.hubInventory.updateMany({
-            where: {
-              hubId: order.hubId,
-              productId: item.productId,
-              reservedQty: { gte: item.quantity },
-            },
-            data: {
-              availableQty: { increment: item.quantity },
-              reservedQty: { decrement: item.quantity },
-            },
-          });
-        }
-      }
 
       await tx.order.update({
         where: { id: orderId },
@@ -1394,6 +1370,7 @@ export class OrdersService {
       orderId,
     );
     await this.deliveryBenefitService.restoreFreeBikeDelivery({ orderId });
+    await this.refundsService.createFromPaidCancellation(orderId, cancelReason);
 
     await this.notificationService.createForCustomer({
       customerId,
@@ -1619,6 +1596,33 @@ export class OrdersService {
   private mapCustomerRefund(
     order: Prisma.OrderGetPayload<{ include: typeof ORDER_DETAIL_INCLUDE }>,
   ) {
+    const latestRequest = (order as { refundRequests?: Array<{
+      id: string;
+      requestedAmount: unknown;
+      approvedAmount: unknown;
+      reasonCode: string;
+      status: string;
+      providerRefundId?: string | null;
+      createdAt: Date;
+      updatedAt: Date;
+    }> }).refundRequests?.[0];
+    if (latestRequest) {
+      const refunded = ['REFUNDED', 'PARTIALLY_REFUNDED'].includes(
+        latestRequest.status,
+      );
+      const failed = ['FAILED', 'REJECTED'].includes(latestRequest.status);
+      return {
+        id: latestRequest.id,
+        amount: decimalToNumber(
+          latestRequest.approvedAmount ?? latestRequest.requestedAmount,
+        ),
+        reason: latestRequest.reasonCode,
+        status: failed ? 'failed' : refunded ? 'credited' : 'pending',
+        displayStatus: latestRequest.status.replace(/_/g, ' '),
+        createdAt: latestRequest.createdAt.toISOString(),
+        updatedAt: latestRequest.updatedAt.toISOString(),
+      };
+    }
     const latest = order.refunds?.[0];
     if (!latest) return null;
     const payment = order.payments?.[0];
@@ -1657,6 +1661,8 @@ export class OrdersService {
       subtotal: decimalToNumber(order.subtotal),
       gstAmount: decimalToNumber(order.gstAmount),
       deliveryCharge: decimalToNumber(order.deliveryCharge),
+      loadingCharges: decimalToNumber(order.loadingCharges),
+      unloadingCharges: decimalToNumber(order.unloadingCharges),
       discountAmount: decimalToNumber(order.discountAmount),
       grandTotal: decimalToNumber(order.grandTotal),
       notes: order.notes,
@@ -1723,6 +1729,7 @@ export class OrdersService {
       expectedDeliveryAt: order.expectedDeliveryAt?.toISOString() ?? null,
       isEmergency: order.isEmergency,
       loyaltyPointsUsed: order.loyaltyPointsUsed,
+      loyaltyRedeemedAmount: decimalToNumber(order.loyaltyPointsUsed) * 0.01,
       membershipDiscount: decimalToNumber(order.membershipDiscount),
       bulkProcurement: order.bulkOrder,
       priorityOrder: order.priorityOrder,

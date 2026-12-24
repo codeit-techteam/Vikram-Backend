@@ -88,6 +88,9 @@ export class CartProductDto {
   sku?: string | null;
 
   @ApiPropertyOptional()
+  hsnCode?: string | null;
+
+  @ApiPropertyOptional()
   category?: string | null;
 
   @ApiPropertyOptional()
