@@ -428,6 +428,18 @@ export class OrderDetailResponseDto {
 
   @ApiPropertyOptional()
   deliveryCompletedAt?: string | null;
+
+  @ApiPropertyOptional()
+  refund?: {
+    id: string;
+    amount: number;
+    reason: string;
+    status: string;
+    displayStatus: string;
+    providerRefundId?: string | null;
+    createdAt: string;
+    updatedAt: string;
+  } | null;
 }
 
 export class OrderStatusResponseDto {

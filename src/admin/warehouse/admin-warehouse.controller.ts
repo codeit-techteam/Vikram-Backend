@@ -99,6 +99,18 @@ class AdjustWarehouseInventoryDto {
   @Min(0)
   maximumStock?: number;
   @ApiPropertyOptional() @IsOptional() @IsString() remarks?: string;
+  @ApiPropertyOptional({ enum: ['SET', 'INCREASE', 'DECREASE'] })
+  @IsOptional()
+  @IsString()
+  adjustmentType?: 'SET' | 'INCREASE' | 'DECREASE';
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  adjustmentQty?: number;
+  @ApiPropertyOptional() @IsOptional() @IsString() reason?: string;
+  @ApiPropertyOptional() @IsOptional() @IsString() idempotencyKey?: string;
 }
 
 @ApiTags('Admin Warehouse')
@@ -147,6 +159,14 @@ export class AdminWarehouseController {
     });
   }
 
+  @Get('inventory/:productId/ledger')
+  @AdminRoles(...ROLE_GROUPS.WAREHOUSE)
+  @ApiOperation({ summary: 'Warehouse stock movement history for a product' })
+  async inventoryLedger(@Param('productId') productId: string) {
+    const data = await this.warehouseService.listLedger(productId);
+    return { success: true, message: 'Inventory ledger fetched', data };
+  }
+
   @Patch('inventory')
   @AdminRoles(...ROLE_GROUPS.WAREHOUSE)
   @ApiOperation({ summary: 'Adjust central warehouse inventory for a product' })
@@ -157,6 +177,7 @@ export class AdminWarehouseController {
     const data = await this.warehouseService.adjustInventory({
       ...dto,
       actorName: admin.email,
+      actorId: admin.id,
     });
     await this.auditService.log({
       adminUserId: admin.id,

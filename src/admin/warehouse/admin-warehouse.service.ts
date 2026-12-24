@@ -13,6 +13,18 @@ import type {
   Prisma,
   RequisitionStatus,
 } from '../../../generated/prisma/client';
+import { syncCatalogStockCache } from '../../common/inventory/fulfilment-stock';
+
+export const STOCK_ADJUSTMENT_REASONS = [
+  'STOCK_RECEIVED',
+  'STOCK_DAMAGED',
+  'STOCK_RETURNED',
+  'DISCREPANCY_CORRECTION',
+  'MANUAL_INCREASE',
+  'MANUAL_DECREASE',
+] as const;
+
+export type StockAdjustmentReason = (typeof STOCK_ADJUSTMENT_REASONS)[number];
 
 export interface WarehouseInventoryQuery {
   search?: string;
@@ -975,15 +987,44 @@ export class AdminWarehouseService {
     };
   }
 
+  async listLedger(productId: string, limit = 50) {
+    const warehouse = await this.warehouseHub();
+    const rows = await this.prisma.inventoryLedgerEntry.findMany({
+      where: { hubId: warehouse.id, productId },
+      orderBy: { createdAt: 'desc' },
+      take: Math.min(100, Math.max(1, limit)),
+    });
+    return rows.map((row) => ({
+      id: row.id,
+      productId: row.productId,
+      sku: row.sku,
+      warehouseId: row.hubId,
+      previousQuantity: row.openingQty,
+      adjustmentQuantity: row.quantity,
+      newQuantity: row.closingQty,
+      reason: row.reason,
+      remarks: row.remarks,
+      adminUserId: row.adminUserId,
+      createdBy: row.createdBy,
+      referenceNo: row.referenceNo,
+      createdAt: row.createdAt.toISOString(),
+    }));
+  }
+
   async adjustInventory(params: {
     productId: string;
     availableQty?: number;
     reservedQty?: number;
+    adjustmentType?: 'SET' | 'INCREASE' | 'DECREASE';
+    adjustmentQty?: number;
+    reason?: string;
+    idempotencyKey?: string;
     lowStockThreshold?: number;
     minimumStock?: number;
     maximumStock?: number | null;
     remarks?: string;
     actorName: string;
+    actorId?: string;
   }) {
     const warehouse = await this.warehouseHub();
     const product = await this.prisma.product.findFirst({
@@ -991,14 +1032,67 @@ export class AdminWarehouseService {
     });
     if (!product) throw new NotFoundException('Product not found');
 
+    if (params.idempotencyKey) {
+      const duplicate = await this.prisma.inventoryLedgerEntry.findUnique({
+        where: { idempotencyKey: params.idempotencyKey },
+      });
+      if (duplicate) {
+        const existing = await this.prisma.hubInventory.findUnique({
+          where: {
+            hubId_productId: {
+              hubId: warehouse.id,
+              productId: params.productId,
+            },
+          },
+        });
+        return existing;
+      }
+    }
+
     if (params.availableQty !== undefined && params.availableQty < 0) {
       throw new BadRequestException('Available quantity cannot be negative');
     }
     if (params.reservedQty !== undefined && params.reservedQty < 0) {
       throw new BadRequestException('Reserved quantity cannot be negative');
     }
+    if (
+      params.adjustmentQty !== undefined &&
+      (!Number.isInteger(params.adjustmentQty) || params.adjustmentQty < 0)
+    ) {
+      throw new BadRequestException('Adjustment quantity must be a whole number >= 0');
+    }
+    if (
+      (params.adjustmentType === 'INCREASE' ||
+        params.adjustmentType === 'DECREASE') &&
+      !(params.adjustmentQty && params.adjustmentQty > 0)
+    ) {
+      throw new BadRequestException(
+        'Increase and decrease adjustments require a quantity greater than 0',
+      );
+    }
 
-    return this.prisma.$transaction(async (tx) => {
+    const inventory = await this.prisma.$transaction(async (tx) => {
+      await tx.hubInventory.upsert({
+        where: {
+          hubId_productId: {
+            hubId: warehouse.id,
+            productId: params.productId,
+          },
+        },
+        create: {
+          hubId: warehouse.id,
+          productId: params.productId,
+          availableQty: 0,
+          reservedQty: 0,
+        },
+        update: {},
+      });
+      await tx.$queryRaw`
+        SELECT id FROM hub_inventory
+        WHERE hub_id = ${warehouse.id}::uuid AND product_id = ${params.productId}::uuid
+        FOR UPDATE
+      `;
+
       const existing = await tx.hubInventory.findUnique({
         where: {
           hubId_productId: {
@@ -1009,11 +1103,22 @@ export class AdminWarehouseService {
       });
 
       const opening = existing?.availableQty ?? 0;
-      const nextAvailable =
-        params.availableQty !== undefined ? params.availableQty : opening;
+      let nextAvailable = opening;
+      if (params.adjustmentType === 'INCREASE') {
+        nextAvailable = opening + (params.adjustmentQty ?? 0);
+      } else if (params.adjustmentType === 'DECREASE') {
+        nextAvailable = opening - (params.adjustmentQty ?? 0);
+      } else if (params.availableQty !== undefined) {
+        nextAvailable = params.availableQty;
+      }
+      if (nextAvailable < 0) {
+        throw new BadRequestException(
+          `Adjustment would make stock negative. Available: ${opening}.`,
+        );
+      }
       const delta = nextAvailable - opening;
 
-      const inventory = await tx.hubInventory.upsert({
+      const inventoryRow = await tx.hubInventory.upsert({
         where: {
           hubId_productId: {
             hubId: warehouse.id,
@@ -1023,16 +1128,14 @@ export class AdminWarehouseService {
         create: {
           hubId: warehouse.id,
           productId: params.productId,
-          availableQty: params.availableQty ?? 0,
+          availableQty: nextAvailable,
           reservedQty: params.reservedQty ?? 0,
           lowStockThreshold: params.lowStockThreshold ?? 10,
           minimumStock: params.minimumStock ?? 0,
           maximumStock: params.maximumStock ?? undefined,
         },
         update: {
-          ...(params.availableQty !== undefined && {
-            availableQty: params.availableQty,
-          }),
+          availableQty: nextAvailable,
           ...(params.reservedQty !== undefined && {
             reservedQty: params.reservedQty,
           }),
@@ -1057,14 +1160,24 @@ export class AdminWarehouseService {
             quantity: delta,
             openingQty: opening,
             closingQty: nextAvailable,
-            referenceNo: `ADJ-${Date.now()}`,
-            remarks: params.remarks ?? 'Warehouse stock adjustment',
+            sku: product.sku,
+            reason: params.reason ?? 'DISCREPANCY_CORRECTION',
+            adminUserId: params.actorId ?? null,
+            idempotencyKey: params.idempotencyKey ?? null,
+            referenceNo: params.idempotencyKey ?? `ADJ-${Date.now()}`,
+            remarks:
+              params.remarks ??
+              params.reason ??
+              'Warehouse stock adjustment',
             createdBy: params.actorName,
           },
         });
       }
 
-      return inventory;
+      await syncCatalogStockCache(tx, params.productId);
+      return inventoryRow;
     });
+
+    return inventory;
   }
 }

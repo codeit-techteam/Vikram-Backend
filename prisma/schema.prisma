@@ -3654,18 +3654,22 @@ model RequisitionAuditLog {
 }
 
 model InventoryLedgerEntry {
-  id            String              @id @default(uuid()) @db.Uuid
-  hubId         String              @map("hub_id") @db.Uuid
-  productId     String              @map("product_id") @db.Uuid
-  requisitionId String?             @map("requisition_id") @db.Uuid
-  type          InventoryLedgerType
-  quantity      Int
-  openingQty    Int                 @map("opening_qty")
-  closingQty    Int                 @map("closing_qty")
-  referenceNo   String?             @map("reference_no") @db.VarChar(80)
-  remarks       String?             @db.Text
-  createdBy     String?             @map("created_by") @db.VarChar(200)
-  createdAt     DateTime            @default(now()) @map("created_at")
+  id             String              @id @default(uuid()) @db.Uuid
+  hubId          String              @map("hub_id") @db.Uuid
+  productId      String              @map("product_id") @db.Uuid
+  requisitionId  String?             @map("requisition_id") @db.Uuid
+  type           InventoryLedgerType
+  quantity       Int
+  openingQty     Int                 @map("opening_qty")
+  closingQty     Int                 @map("closing_qty")
+  sku            String?             @db.VarChar(80)
+  reason         String?             @db.VarChar(80)
+  adminUserId    String?             @map("admin_user_id") @db.Uuid
+  idempotencyKey String?             @unique @map("idempotency_key") @db.VarChar(120)
+  referenceNo    String?             @map("reference_no") @db.VarChar(80)
+  remarks        String?             @db.Text
+  createdBy      String?             @map("created_by") @db.VarChar(200)
+  createdAt      DateTime            @default(now()) @map("created_at")
 
   hub         Hub          @relation(fields: [hubId], references: [id])
   product     Product      @relation(fields: [productId], references: [id])

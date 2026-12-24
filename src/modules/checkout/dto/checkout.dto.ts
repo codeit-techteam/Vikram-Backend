@@ -152,6 +152,15 @@ export class CheckoutHubDto {
 }
 
 export class CheckoutResponseDto {
+  @ApiPropertyOptional()
+  quoteId?: string;
+
+  @ApiPropertyOptional()
+  quoteCreatedAt?: string;
+
+  @ApiPropertyOptional()
+  quoteExpiresAt?: string;
+
   @ApiProperty({ type: CheckoutAddressDto })
   address!: CheckoutAddressDto;
 

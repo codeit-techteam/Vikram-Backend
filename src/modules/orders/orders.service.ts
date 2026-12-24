@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   Logger,
   NotFoundException,
@@ -193,6 +194,9 @@ const ORDER_DETAIL_INCLUDE = {
     orderBy: { createdAt: 'desc' as const },
     take: 1,
   },
+  refunds: {
+    orderBy: { createdAt: 'desc' as const },
+  },
 } satisfies Prisma.OrderInclude;
 
 @Injectable()
@@ -302,6 +306,29 @@ export class OrdersService {
       scheduledSlotId: dto.scheduledSlotId,
       deliveryCustomerRemark: dto.deliveryCustomerRemark,
     });
+
+    if (
+      dto.quoteExpiresAt &&
+      Number.isFinite(Date.parse(dto.quoteExpiresAt)) &&
+      Date.parse(dto.quoteExpiresAt) < Date.now()
+    ) {
+      throw new BadRequestException(
+        'Checkout quote expired. Refresh checkout and confirm the latest bill.',
+      );
+    }
+    if (
+      dto.expectedGrandTotal != null &&
+      Number(dto.expectedGrandTotal) !== Number(checkout.grandTotal)
+    ) {
+      throw new ConflictException({
+        code: 'QUOTE_CHANGED',
+        message:
+          'Checkout totals changed. Review the updated bill before paying.',
+        grandTotal: checkout.grandTotal,
+        deliveryCharge: checkout.deliveryCharge,
+        quoteId: checkout.quoteId,
+      });
+    }
 
     if (checkout.serviceable === false) {
       throw new BadRequestException(
@@ -480,55 +507,23 @@ export class OrdersService {
 
         if (hubCanFulfill && assignedHubId) {
           for (const item of checkout.items) {
-            const inv = await tx.hubInventory.findUnique({
+            const reserved = await tx.hubInventory.updateMany({
               where: {
-                hubId_productId: {
-                  hubId: assignedHubId,
-                  productId: item.productId,
-                },
+                hubId: assignedHubId,
+                productId: item.productId,
+                availableQty: { gte: item.quantity },
               },
-            });
-
-            if (!inv || inv.availableQty < item.quantity) {
-              throw new BadRequestException(
-                `Insufficient stock at hub for "${item.product.name}"`,
-              );
-            }
-
-            await tx.hubInventory.update({
-              where: { id: inv.id },
               data: {
                 availableQty: { decrement: item.quantity },
                 reservedQty: { increment: item.quantity },
               },
             });
-          }
-        }
 
-        for (const item of checkout.items) {
-          if (!item.variantId) continue;
-          const variant = await tx.productVariant.findFirst({
-            where: {
-              id: item.variantId,
-              productId: item.productId,
-              deletedAt: null,
-            },
-          });
-          if (!variant) continue;
-          if (variant.stock > 0 || !variant.inStock) {
-            if (variant.stock < item.quantity) {
+            if (reserved.count === 0) {
               throw new BadRequestException(
-                `Insufficient stock for "${item.product.name}" (${item.product.variant ?? 'variant'})`,
+                `Insufficient stock at hub for "${item.product.name}"`,
               );
             }
-            const remaining = variant.stock - item.quantity;
-            await tx.productVariant.update({
-              where: { id: variant.id },
-              data: {
-                stock: remaining,
-                inStock: remaining > 0 && variant.isActive,
-              },
-            });
           }
         }
 
@@ -1621,6 +1616,33 @@ export class OrdersService {
     };
   }
 
+  private mapCustomerRefund(
+    order: Prisma.OrderGetPayload<{ include: typeof ORDER_DETAIL_INCLUDE }>,
+  ) {
+    const latest = order.refunds?.[0];
+    if (!latest) return null;
+    const payment = order.payments?.[0];
+    const processed =
+      latest.status === 'APPROVED' && Boolean(latest.processedAt);
+    const failed = latest.status === 'REJECTED';
+    return {
+      id: latest.id,
+      amount: decimalToNumber(latest.amount),
+      reason: latest.reason,
+      status: failed ? 'failed' : processed ? 'credited' : 'pending',
+      displayStatus: failed
+        ? 'Refund failed'
+        : processed
+          ? 'Refund completed'
+          : latest.providerRefundId
+            ? 'Refund processing'
+            : 'Refund requested',
+      providerRefundId: latest.providerRefundId,
+      createdAt: latest.createdAt.toISOString(),
+      updatedAt: latest.updatedAt.toISOString(),
+    };
+  }
+
   private mapDetail(
     order: Prisma.OrderGetPayload<{ include: typeof ORDER_DETAIL_INCLUDE }>,
   ): OrderDetailResponseDto {
@@ -1689,6 +1711,7 @@ export class OrdersService {
         providerOrderId: order.payments?.[0]?.providerOrderId ?? null,
         capturedAt: order.payments?.[0]?.capturedAt?.toISOString() ?? null,
       },
+      refund: this.mapCustomerRefund(order),
       timeline: order.timeline.map((event) => this.mapTimelineEvent(event)),
       invoiceStatus: order.invoice?.status ?? null,
       invoiceNumber: order.invoice?.invoiceNumber ?? null,

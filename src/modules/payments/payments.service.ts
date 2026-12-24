@@ -1187,6 +1187,9 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
       loyaltyPointsToRedeem: dto.loyaltyPointsToRedeem,
       gstInvoiceEnabled: dto.gstInvoiceEnabled,
       gstAccountId: dto.gstAccountId,
+      quoteId: dto.quoteId,
+      quoteExpiresAt: dto.quoteExpiresAt,
+      expectedGrandTotal: dto.expectedGrandTotal,
       paymentMethod: PaymentMethod.RAZORPAY,
     };
     const placed = await this.ordersService.placeOrder(
@@ -1550,20 +1553,25 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
     refundLedgerId?: string;
     idempotencyKey: string;
   }): Promise<void> {
-    const processed =
-      input.remote.status === 'processed' || input.remote.status === 'pending';
+    const processed = input.remote.status === 'processed';
+    const failed = input.remote.status === 'failed';
+    const fullRefund = input.amountPaise >= input.payment.amountPaise;
     const now = new Date();
 
     await this.prisma.$transaction(async (tx) => {
       await tx.payment.update({
         where: { id: input.payment.id },
         data: {
-          status: 'REFUNDED',
+          status: processed && fullRefund ? 'REFUNDED' : input.payment.status,
           providerRefundId: input.remote.id,
-          refundAmountPaise: input.amountPaise,
-          refundedAt: now,
-          failureCode: null,
-          failureDescription: null,
+          refundAmountPaise: processed
+            ? input.amountPaise
+            : input.payment.refundAmountPaise,
+          refundedAt: processed && fullRefund ? now : input.payment.refundedAt,
+          failureCode: failed ? 'REFUND_FAILED' : null,
+          failureDescription: failed
+            ? 'Razorpay reported a failed refund.'
+            : null,
           metadata: {
             ...((input.payment.metadata as object | null) ?? {}),
             lastRefundStatus: input.remote.status,
@@ -1572,14 +1580,16 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
         },
       });
 
-      await tx.order.updateMany({
-        where: { id: input.payment.orderId },
-        data: { paymentStatus: PaymentStatus.REFUNDED },
-      });
-      await tx.invoice.updateMany({
-        where: { orderId: input.payment.orderId },
-        data: { paymentStatus: PaymentStatus.REFUNDED },
-      });
+      if (processed && fullRefund) {
+        await tx.order.updateMany({
+          where: { id: input.payment.orderId },
+          data: { paymentStatus: PaymentStatus.REFUNDED },
+        });
+        await tx.invoice.updateMany({
+          where: { orderId: input.payment.orderId },
+          data: { paymentStatus: PaymentStatus.REFUNDED },
+        });
+      }
 
       const ledgerData = {
         customerId: input.payment.customerId,
@@ -1588,9 +1598,11 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
         amount: paiseToRupees(input.amountPaise),
         amountPaise: input.amountPaise,
         reason: input.reason.slice(0, 300),
-        status: processed
-          ? ('APPROVED' as const)
-          : ('PENDING' as const),
+        status: failed
+          ? ('REJECTED' as const)
+          : processed
+            ? ('APPROVED' as const)
+            : ('PENDING' as const),
         provider: RAZORPAY_PROVIDER,
         providerRefundId: input.remote.id,
         providerPaymentId: input.payment.providerPaymentId,
@@ -1676,7 +1688,7 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
         await this.prisma.refund.updateMany({
           where: { providerRefundId: payload.providerRefundId },
           data: {
-            status: 'PENDING',
+            status: 'REJECTED',
             metadata: { razorpayStatus: 'failed', eventType },
           },
         });

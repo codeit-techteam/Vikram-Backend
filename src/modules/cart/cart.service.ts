@@ -21,6 +21,7 @@ import {
 } from './dto/cart.dto';
 import { pickPreferredMediaUrl } from '../../common/utils/media-url';
 import { normalizeCatalogUnit } from '../catalog/catalog-display';
+import { getFulfilmentAvailableQty } from '../../common/inventory/fulfilment-stock';
 
 type BulkTier = { minQty: number; price: number; label?: string | null };
 
@@ -71,6 +72,7 @@ export class CartService {
       product.minOrder,
       product.maxOrder,
       availableStock,
+      product.name,
     );
 
     const unitRetail = variant
@@ -152,6 +154,7 @@ export class CartService {
       item.product.minOrder,
       item.product.maxOrder,
       availableStock,
+      item.product.name,
     );
 
     const unitRetail = variant
@@ -285,16 +288,13 @@ export class CartService {
       }
       if (!match.isActive) {
         throw new BadRequestException(
-          'This variant is currently unavailable.',
+          'This variant is inactive and cannot be purchased.',
         );
-      }
-      if (!match.inStock) {
-        throw new BadRequestException('This variant is currently unavailable.');
       }
       return match;
     }
 
-    const sellable = variants.filter((v) => v.isActive && v.inStock);
+    const sellable = variants.filter((v) => v.isActive);
     if (sellable.length === 1) {
       return sellable[0];
     }
@@ -372,32 +372,16 @@ export class CartService {
   async getAvailableStock(
     productId: string,
     variantId?: string,
+    hubId?: string,
   ): Promise<number> {
     if (variantId) {
       const variant = await this.prisma.productVariant.findFirst({
         where: { id: variantId, productId, deletedAt: null },
       });
       if (!variant || !variant.isActive) return 0;
-      // Admin-managed variant stock is the source of truth once a quantity is set
-      // (including explicit 0). Legacy rows with stock=0 + inStock share hub pool.
-      if (variant.stock > 0 || !variant.inStock) {
-        return Math.max(0, variant.stock);
-      }
     }
 
-    const aggregates = await this.prisma.hubInventory.aggregate({
-      where: {
-        productId,
-        hub: {
-          deletedAt: null,
-          isActive: true,
-          status: EntityStatus.ACTIVE,
-        },
-      },
-      _sum: { availableQty: true },
-    });
-
-    return aggregates._sum.availableQty ?? 0;
+    return getFulfilmentAvailableQty(this.prisma, productId, hubId);
   }
 
   private assertQuantityAllowed(
@@ -405,6 +389,7 @@ export class CartService {
     minOrder: number,
     maxOrder: number | null,
     availableStock: number,
+    productName?: string,
   ): void {
     if (quantity < minOrder) {
       throw new BadRequestException(`Minimum order quantity is ${minOrder}`);
@@ -413,7 +398,11 @@ export class CartService {
       throw new BadRequestException(`Maximum order quantity is ${maxOrder}`);
     }
     if (availableStock <= 0) {
-      throw new BadRequestException('This product is currently unavailable.');
+      throw new BadRequestException(
+        productName
+          ? `"${productName}" is out of stock. Available quantity: 0.`
+          : 'This product is out of stock. Available quantity: 0.',
+      );
     }
     if (quantity > availableStock) {
       throw new BadRequestException(

@@ -3,6 +3,7 @@ import {
   IsBoolean,
   IsEnum,
   IsInt,
+  IsNumber,
   IsOptional,
   IsString,
   IsUUID,
@@ -116,6 +117,24 @@ export class CreateRazorpayOrderDto {
   @IsOptional()
   @IsUUID()
   gstAccountId?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  quoteId?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  quoteExpiresAt?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  expectedGrandTotal?: number;
 }
 
 export class VerifyRazorpayPaymentDto {

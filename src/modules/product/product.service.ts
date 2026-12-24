@@ -1,5 +1,5 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { Prisma } from '../../../generated/prisma/client';
+import { EntityStatus, Prisma } from '../../../generated/prisma/client';
 import { PrismaService } from '../../common/database/prisma.service';
 import { CacheService } from '../../common/cache/cache.service';
 import { CACHE_KEYS, CACHE_TTL } from '../../common/cache/cache.constants';
@@ -1000,6 +1000,11 @@ export class ProductService {
       where: {
         productId: { in: productIds },
         ...(hubId ? { hubId } : {}),
+        hub: {
+          deletedAt: null,
+          isActive: true,
+          status: EntityStatus.ACTIVE,
+        },
       },
       _sum: { availableQty: true },
     });
@@ -1039,7 +1044,11 @@ export class ProductService {
         productId: { in: productIds },
         availableQty: { gt: 0 },
         ...(hubId ? { hubId } : {}),
-        hub: { deletedAt: null, isActive: true },
+        hub: {
+          deletedAt: null,
+          isActive: true,
+          status: EntityStatus.ACTIVE,
+        },
       },
       select: {
         productId: true,
@@ -1213,15 +1222,21 @@ export class ProductService {
         }>
       | undefined,
     productMrp: number | null,
+    fulfilmentStock?: number,
   ): ProductVariantResponseDto[] {
     return (variants ?? []).map((v) => {
       const price = Number(v.price);
       const mrp =
         v.mrp != null ? Number(v.mrp) : productMrp;
       const { discountAmount, discountPercent } = calculateDiscount(mrp, price);
-      const stockLeft = v.stock ?? null;
+      const stockLeft =
+        fulfilmentStock != null ? Math.max(0, fulfilmentStock) : (v.stock ?? null);
       const inStock =
-        v.isActive === false ? false : v.inStock && (stockLeft == null || stockLeft > 0);
+        v.isActive === false
+          ? false
+          : stockLeft == null
+            ? v.inStock
+            : stockLeft > 0;
       const attributes = normalizeAttributesMap(
         v.attributes && typeof v.attributes === 'object' && !Array.isArray(v.attributes)
           ? (v.attributes as Record<string, string>)
@@ -1464,7 +1479,7 @@ export class ProductService {
     const reviewCount = product.reviewCount ?? 0;
     const isNewArrival = product.listingType === 'NEW_ARRIVAL';
     const mappedVariants = includeVariants
-      ? this.mapVariants(product.variants, mrp)
+      ? this.mapVariants(product.variants, mrp, stockLeft)
       : undefined;
     const variantCount = includeVariants
       ? (mappedVariants?.length ?? 0)
@@ -1478,7 +1493,7 @@ export class ProductService {
     const cheapestVariant = variants
       ? [...variants].sort((a, b) => a.price - b.price)[0]
       : !includeVariants && product.variants?.[0]
-        ? this.mapVariants(product.variants.slice(0, 1), mrp)[0]
+        ? this.mapVariants(product.variants.slice(0, 1), mrp, stockLeft)[0]
         : undefined;
     const variantAttribute = variants?.[0]?.attribute ?? null;
     const deliveryEligible = stockLeft > 0;
@@ -1529,7 +1544,7 @@ export class ProductService {
         null,
       badge: product.badge,
       badgeColor: product.badgeColor,
-      status: product.status,
+      status: stockLeft > 0 ? product.status : 'OUT OF STOCK',
       spec: product.spec,
       unit,
       retailPrice: listPrice,

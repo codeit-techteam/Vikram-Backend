@@ -322,7 +322,17 @@ export class AdminFinanceService {
         orderBy: { createdAt: 'desc' },
         include: {
           customer: { select: { id: true, phone: true, fullName: true } },
-          order: { select: { id: true, orderNumber: true } },
+          order: { select: { id: true, orderNumber: true, grandTotal: true } },
+          payment: {
+            select: {
+              id: true,
+              providerPaymentId: true,
+              amount: true,
+              amountPaise: true,
+              status: true,
+              refundedAt: true,
+            },
+          },
         },
       }),
       this.prisma.refund.count({ where }),
@@ -346,7 +356,21 @@ export class AdminFinanceService {
     }
 
     return {
-      data,
+      data: data.map((row) => ({
+        ...row,
+        displayStatus:
+          row.status === RefundStatus.REJECTED
+            ? 'FAILED'
+            : row.status === RefundStatus.APPROVED || row.processedAt
+              ? 'PROCESSED'
+              : row.providerRefundId
+                ? 'PROCESSING'
+                : 'PENDING',
+        refundType:
+          row.payment && Number(row.amount) < Number(row.payment.amount)
+            ? 'PARTIAL'
+            : 'FULL',
+      })),
       summary,
       meta: { page, limit, total, totalPages: Math.ceil(total / limit) },
     };

@@ -23,6 +23,7 @@ import { hydrateMissingVariantsFromCommerceMeta } from '../../common/shopping/pr
 import { R2StorageService } from '../../storage/r2.service';
 import { extractStorageKeyFromUrl } from '../../storage/r2';
 import { PRODUCT_MEDIA_LIMITS } from './product-media.constants';
+import { getFulfilmentAvailableQty } from '../../common/inventory/fulfilment-stock';
 
 const MAIN_WAREHOUSE_CODE = 'WH-GURUGRAM';
 
@@ -119,13 +120,24 @@ export class AdminProductsService {
               displayOrder: true,
             },
           },
+          hubInventory: {
+            select: {
+              hubId: true,
+              availableQty: true,
+              reservedQty: true,
+              hub: { select: { id: true, name: true, code: true, hubType: true } },
+            },
+          },
         },
       }),
       this.prisma.product.count({ where }),
     ]);
 
+    const warehouse = await this.resolveCentralWarehouse();
     return {
-      data,
+      data: await Promise.all(
+        data.map((product) => this.withInventorySnapshot(product, warehouse.id)),
+      ),
       meta: { page, limit, total, totalPages: Math.ceil(total / limit) },
     };
   }
@@ -149,7 +161,48 @@ export class AdminProductsService {
       },
     });
     if (!product) throw new NotFoundException('Product not found');
-    return product;
+    const warehouse = await this.resolveCentralWarehouse();
+    return this.withInventorySnapshot(product, warehouse.id);
+  }
+
+  private async withInventorySnapshot<
+    T extends {
+      id: string;
+      stockLeft: number;
+    },
+  >(
+    product: T & {
+      variants?: Array<{ stock: number; inStock: boolean; isActive?: boolean }>;
+      hubInventory?: Array<{
+        hubId: string;
+        availableQty: number;
+        reservedQty: number;
+      }>;
+    },
+    warehouseId: string,
+  ) {
+    const fulfilmentAvailable = await getFulfilmentAvailableQty(
+      this.prisma,
+      product.id,
+    );
+    const warehouseRow = product.hubInventory?.find(
+      (row) => row.hubId === warehouseId,
+    );
+    const warehouseAvailable = warehouseRow?.availableQty ?? 0;
+    const warehouseReserved = warehouseRow?.reservedQty ?? 0;
+    return {
+      ...product,
+      stockLeft: fulfilmentAvailable,
+      fulfilmentAvailable,
+      warehouseAvailable,
+      warehouseReserved,
+      warehouseCurrent: warehouseAvailable + warehouseReserved,
+      variants: product.variants?.map((variant) => ({
+        ...variant,
+        stock: fulfilmentAvailable,
+        inStock: variant.isActive === false ? false : fulfilmentAvailable > 0,
+      })),
+    };
   }
 
   async create(

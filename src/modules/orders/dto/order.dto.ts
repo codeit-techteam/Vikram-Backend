@@ -3,6 +3,7 @@ import {
   IsBoolean,
   IsEnum,
   IsInt,
+  IsNumber,
   IsOptional,
   IsString,
   IsUUID,
@@ -128,6 +129,31 @@ export class PlaceOrderDto {
   @IsOptional()
   @IsUUID()
   gstAccountId?: string;
+
+  @ApiPropertyOptional({
+    description: 'Quote ID returned by checkout preview. Optional for older apps.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  quoteId?: string;
+
+  @ApiPropertyOptional({
+    description: 'Quote expiry timestamp from checkout preview.',
+  })
+  @IsOptional()
+  @IsString()
+  quoteExpiresAt?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Grand total shown to the customer. Order placement rejects if the live total changed.',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  expectedGrandTotal?: number;
 }
 
 export class OrderItemResponseDto {

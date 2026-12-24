@@ -21,6 +21,7 @@ import type {
   UpdateProductVariantDto,
 } from './dto/admin-product-variants.dto';
 import { Prisma } from '../../../generated/prisma/client';
+import { getFulfilmentAvailableQty } from '../../common/inventory/fulfilment-stock';
 
 type VariantRow = {
   id: string;
@@ -58,7 +59,17 @@ export class AdminProductVariantsService {
       where: { productId, deletedAt: null },
       orderBy: [{ displayOrder: 'asc' }, { createdAt: 'asc' }],
     });
-    return variants.map((v) => this.mapAdminVariant(v));
+    const fulfilmentAvailable = await getFulfilmentAvailableQty(
+      this.prisma,
+      productId,
+    );
+    return variants.map((v) =>
+      this.mapAdminVariant({
+        ...v,
+        stock: fulfilmentAvailable,
+        inStock: v.isActive ? fulfilmentAvailable > 0 : false,
+      }),
+    );
   }
 
   async create(productId: string, dto: CreateProductVariantDto) {

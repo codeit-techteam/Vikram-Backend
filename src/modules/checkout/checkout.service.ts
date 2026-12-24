@@ -17,6 +17,7 @@ import { CoverageService } from '../coverage/coverage.service';
 import { DeliveryService } from '../delivery/delivery.service';
 import { DeliveryPricingService } from '../delivery/delivery-pricing.service';
 import { DeliveryOptionsService } from '../delivery/delivery-options.service';
+import { randomUUID } from 'crypto';
 import {
   CheckoutAddressDto,
   CheckoutResponseDto,
@@ -64,7 +65,13 @@ export class CheckoutService {
     for (const item of cart.items) {
       const available = await this.cartService.getAvailableStock(
         item.productId,
+        item.variantId ?? undefined,
       );
+      if (available <= 0) {
+        throw new BadRequestException(
+          `"${item.product.name}" is out of stock. Available quantity: 0.`,
+        );
+      }
       if (item.quantity > available) {
         throw new BadRequestException(
           `Insufficient stock for "${item.product.name}". Available: ${available}, requested: ${item.quantity}`,
@@ -84,6 +91,11 @@ export class CheckoutService {
     const nearestHub = routing.assignableHub ?? routing.nearestEligibleHub;
     const inCoverage = Boolean(routing.nearestEligibleHub);
     const hubAvailable = Boolean(routing.assignableHub);
+    if (inCoverage && !hubAvailable && routing.reason === 'INVENTORY_UNAVAILABLE') {
+      throw new BadRequestException(
+        'No eligible fulfilment hub currently has enough stock for this cart.',
+      );
+    }
     const deliveryPreview =
       address.latitude != null && address.longitude != null
         ? await this.deliveryService.calculateEta({
@@ -222,7 +234,13 @@ export class CheckoutService {
       customerId,
     });
 
+    const quoteCreatedAt = new Date();
+    const quoteExpiresAt = new Date(quoteCreatedAt.getTime() + 15 * 60 * 1000);
+
     return {
+      quoteId: randomUUID(),
+      quoteCreatedAt: quoteCreatedAt.toISOString(),
+      quoteExpiresAt: quoteExpiresAt.toISOString(),
       address,
       items: cart.items,
       subtotal: cart.subtotal,
