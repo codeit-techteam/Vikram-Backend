@@ -12,6 +12,7 @@ import type {
   DriverLicenseType,
 } from '../../../generated/prisma/client';
 import { PrismaService } from '../../common/database/prisma.service';
+import { isUuid } from '../../common/utils/record-id.util';
 import { R2StorageService } from '../../storage/r2.service';
 import { randomUUID } from 'crypto';
 import {
@@ -417,6 +418,9 @@ export class DriversService {
   }
 
   async findById(id: string, hubScope?: string) {
+    if (!isUuid(id)) {
+      throw new NotFoundException('Driver not found');
+    }
     const driver = await this.prisma.driver.findFirst({
       where: {
         id,
@@ -589,6 +593,7 @@ export class DriversService {
     input: DriverUpdateInput,
     options?: { hubScope?: string; allowHubChange?: boolean },
   ) {
+    if (!isUuid(id)) throw new NotFoundException('Driver not found');
     const existing = await this.prisma.driver.findFirst({
       where: {
         id,
@@ -842,6 +847,7 @@ export class DriversService {
     id: string,
     options?: { hubScope?: string; actor?: string },
   ) {
+    if (!isUuid(id)) throw new NotFoundException('Driver not found');
     const existing = await this.prisma.driver.findFirst({
       where: {
         id,
@@ -897,6 +903,7 @@ export class DriversService {
   }
 
   async syncAvailabilityFromOrders(driverId: string) {
+    if (!isUuid(driverId)) return;
     const driver = await this.prisma.driver.findFirst({
       where: { id: driverId, deletedAt: null },
     });

@@ -24,6 +24,7 @@ import { CACHE_KEYS, CACHE_TTL } from '../../common/cache/cache.constants';
 import { buildPaginationMeta } from '../../common/dto/pagination.dto';
 import { formatOrderNumber } from '../../common/shopping/pricing.util';
 import { hashQueryParams } from '../../common/utils/prisma.util';
+import { isUuid } from '../../common/utils/record-id.util';
 import { CheckoutService } from '../checkout/checkout.service';
 import { NotificationService } from '../notification/notification.service';
 import { LoyaltyTransactionService } from '../loyalty/loyalty-transaction.service';
@@ -1267,7 +1268,11 @@ export class OrdersService {
     unavailableCount: number;
   }> {
     const order = await this.prisma.order.findFirst({
-      where: { id: orderId, customerId, deletedAt: null },
+      where: {
+        customerId,
+        deletedAt: null,
+        ...(isUuid(orderId) ? { id: orderId } : { orderNumber: orderId }),
+      },
       include: { items: ORDER_ITEMS_WITH_PRODUCT },
     });
 
@@ -1295,7 +1300,11 @@ export class OrdersService {
     if (cached) return cached;
 
     const order = await this.prisma.order.findFirst({
-      where: { id: orderId, customerId, deletedAt: null },
+      where: {
+        customerId,
+        deletedAt: null,
+        ...(isUuid(orderId) ? { id: orderId } : { orderNumber: orderId }),
+      },
       include: ORDER_DETAIL_INCLUDE,
     });
 
@@ -1314,7 +1323,11 @@ export class OrdersService {
     dto: CancelOrderDto,
   ): Promise<OrderDetailResponseDto> {
     const order = await this.prisma.order.findFirst({
-      where: { id: orderId, customerId, deletedAt: null },
+      where: {
+        customerId,
+        deletedAt: null,
+        ...(isUuid(orderId) ? { id: orderId } : { orderNumber: orderId }),
+      },
     });
 
     if (!order) {
@@ -1328,6 +1341,7 @@ export class OrdersService {
       );
     }
 
+    orderId = order.id;
     const now = new Date();
     const cancelReason = dto.reason?.trim() || 'Cancelled by customer';
 
@@ -1428,7 +1442,11 @@ export class OrdersService {
 
   async ensureOwnedOrder(customerId: string, orderId: string) {
     const order = await this.prisma.order.findFirst({
-      where: { id: orderId, customerId, deletedAt: null },
+      where: {
+        customerId,
+        deletedAt: null,
+        ...(isUuid(orderId) ? { id: orderId } : { orderNumber: orderId }),
+      },
     });
 
     if (!order) {

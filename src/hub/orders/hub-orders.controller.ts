@@ -94,8 +94,8 @@ export class HubOrdersController {
     @CurrentHubUser() user: AuthenticatedHubUser,
     @Param('id') id: string,
   ) {
-    await this.ordersService.findOne(user.hubId, id);
-    const data = await this.invoiceService.getInvoiceByOrderId(id);
+    const order = await this.ordersService.findOne(user.hubId, id);
+    const data = await this.invoiceService.getInvoiceByOrderId(order.id);
     return { success: true, message: 'Invoice fetched', data };
   }
 
@@ -109,9 +109,9 @@ export class HubOrdersController {
     @CurrentHubUser() user: AuthenticatedHubUser,
     @Param('id') id: string,
   ): Promise<StreamableFile> {
-    await this.ordersService.findOne(user.hubId, id);
+    const order = await this.ordersService.findOne(user.hubId, id);
     const { buffer, filename } =
-      await this.invoiceService.getInvoicePdfByOrderId(id);
+      await this.invoiceService.getInvoicePdfByOrderId(order.id);
     return new StreamableFile(buffer, {
       type: 'application/pdf',
       disposition: `attachment; filename="${filename}"`,

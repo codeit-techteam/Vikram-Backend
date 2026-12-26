@@ -5,6 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '../../common/database/prisma.service';
+import { isUuid } from '../../common/utils/record-id.util';
 import type {
   InventoryLedgerType,
   Prisma,
@@ -343,7 +344,7 @@ export class RequisitionsService {
   private async findOneRaw(id: string, hubId?: string) {
     const row = await this.prisma.requisition.findFirst({
       where: {
-        OR: [{ id }, { requestNo: id }],
+        OR: [...(isUuid(id) ? [{ id }] : []), { requestNo: id }],
         ...(hubId ? { hubId } : {}),
       },
       include: this.requisitionInclude(),
@@ -1094,6 +1095,7 @@ export class RequisitionsService {
     dto: UpdateRequisitionDto,
   ) {
     const existing = await this.findOneRaw(id, hubId);
+    id = existing.id;
     if (!['DRAFT', 'SUBMITTED', 'PENDING_APPROVAL'].includes(existing.status)) {
       throw new BadRequestException(
         'Requisition cannot be edited in current status',
@@ -1183,6 +1185,7 @@ export class RequisitionsService {
   async submit(id: string, hubId: string, actor: ActorContext) {
     await this.assertHubOperational(hubId);
     const existing = await this.findOneRaw(id, hubId);
+    id = existing.id;
     if (existing.status === 'REJECTED') {
       throw new BadRequestException('Rejected requisition cannot be submitted');
     }
@@ -1413,6 +1416,7 @@ export class RequisitionsService {
 
   async approve(id: string, actor: ActorContext, dto: ApproveRequisitionDto) {
     const existing = await this.findOneRaw(id);
+    id = existing.id;
     if (existing.status === 'APPROVED') {
       throw new BadRequestException('Requisition has already been approved.');
     }
@@ -1468,6 +1472,7 @@ export class RequisitionsService {
 
   async reject(id: string, actor: ActorContext, dto: RejectRequisitionDto) {
     const existing = await this.findOneRaw(id);
+    id = existing.id;
     if (!['PENDING_APPROVAL', 'APPROVED'].includes(existing.status)) {
       throw new BadRequestException(
         'Requisition cannot be rejected in current status',
@@ -1502,6 +1507,7 @@ export class RequisitionsService {
 
   async allocate(id: string, actor: ActorContext, dto: AllocateRequisitionDto) {
     const existing = await this.findOneRaw(id);
+    id = existing.id;
     if (existing.status === 'ALLOCATED') {
       throw new BadRequestException('Requisition has already been allocated.');
     }
@@ -1641,6 +1647,7 @@ export class RequisitionsService {
     },
   ) {
     const existing = await this.findOneRaw(id);
+    id = existing.id;
     if (existing.status !== 'ALLOCATED') {
       throw new BadRequestException(
         'Logistics can only be assigned on allocated transfers',
@@ -1719,6 +1726,7 @@ export class RequisitionsService {
 
   async dispatch(id: string, actor: ActorContext, dto: DispatchRequisitionDto) {
     const existing = await this.findOneRaw(id);
+    id = existing.id;
     if (
       ['DISPATCHED', 'IN_TRANSIT', 'RECEIVED', 'COMPLETED'].includes(
         existing.status,
@@ -2148,10 +2156,10 @@ export class RequisitionsService {
     actor: ActorContext,
     dto: RequisitionCommentDto,
   ) {
-    await this.findOneRaw(id);
+    const existing = await this.findOneRaw(id);
     const comment = await this.prisma.requisitionComment.create({
       data: {
-        requisitionId: id,
+        requisitionId: existing.id,
         authorId: actor.id,
         authorName: actor.name,
         authorRole: actor.role,

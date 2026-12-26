@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../common/database/prisma.service';
 import { requireOrderStatusWhere } from '../../common/utils/prisma-enum-filter';
+import { isUuid } from '../../common/utils/record-id.util';
 import type { HubBulkQueryDto } from '../dto/hub.dto';
 
 @Injectable()
@@ -46,7 +47,12 @@ export class HubBulkService {
 
   async findOne(hubId: string, orderId: string) {
     const order = await this.prisma.order.findFirst({
-      where: { id: orderId, hubId, bulkOrder: true, deletedAt: null },
+      where: {
+        hubId,
+        bulkOrder: true,
+        deletedAt: null,
+        ...(isUuid(orderId) ? { id: orderId } : { orderNumber: orderId }),
+      },
       include: {
         customer: { include: { profile: true } },
         items: { include: { product: true } },

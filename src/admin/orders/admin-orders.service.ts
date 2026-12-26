@@ -11,6 +11,7 @@ import {
   resolveStatusInput,
 } from '../../modules/orders/order-lifecycle.constants';
 import { requireOrderStatusWhere } from '../../common/utils/prisma-enum-filter';
+import { isUuid } from '../../common/utils/record-id.util';
 import { OrderEventsService } from '../../modules/orders/order-events.service';
 import { LoyaltyTransactionService } from '../../modules/loyalty/loyalty-transaction.service';
 import { DeliveryBenefitService } from '../../modules/delivery/delivery-benefit.service';
@@ -156,7 +157,10 @@ export class AdminOrdersService {
 
   async findOne(id: string) {
     const order = await this.prisma.order.findFirst({
-      where: { id, deletedAt: null },
+      where: {
+        deletedAt: null,
+        ...(isUuid(id) ? { id } : { orderNumber: id }),
+      },
       include: {
         customer: { include: { profile: true } },
         address: true,
@@ -309,6 +313,7 @@ export class AdminOrdersService {
 
   async updateStatus(id: string, dto: UpdateOrderStatusDto, updatedBy: string) {
     const order = await this.findOne(id);
+    id = order.id;
     const next = resolveStatusInput(dto.status);
     if (!next) throw new BadRequestException(`Unknown status: ${dto.status}`);
 
@@ -368,6 +373,7 @@ export class AdminOrdersService {
 
   async assignHub(id: string, hubId: string, updatedBy = 'ADMIN') {
     const order = await this.findOne(id);
+    id = order.id;
     const updated = await this.prisma.$transaction(async (tx) => {
       const items = await this.orderInventory.loadOrderItems(tx, id);
       if (order.hubId && order.hubId !== hubId) {
@@ -429,7 +435,11 @@ export class AdminOrdersService {
     dto: { driverId: string; vehicleId?: string; expectedDeliveryAt?: string },
     updatedBy: string,
   ) {
-    await this.findOne(id);
+    const order = await this.findOne(id);
+    id = order.id;
+    if (!isUuid(dto.driverId) || (dto.vehicleId && !isUuid(dto.vehicleId))) {
+      throw new BadRequestException('driverId and vehicleId must be valid ids');
+    }
     const driver = await this.prisma.driver.findFirst({
       where: { id: dto.driverId, isActive: true, deletedAt: null },
     });
@@ -476,6 +486,7 @@ export class AdminOrdersService {
 
   async cancelOrder(id: string, dto: CancelOrderDto, updatedBy: string) {
     const order = await this.findOne(id);
+    id = order.id;
     const updated = await this.prisma.$transaction(async (tx) => {
       const items = await this.orderInventory.loadOrderItems(tx, id);
       await this.orderInventory.releaseForOrder(tx, {
@@ -527,7 +538,8 @@ export class AdminOrdersService {
   }
 
   async updateInternalNote(id: string, note: string | null) {
-    await this.findOne(id);
+    const order = await this.findOne(id);
+    id = order.id;
     const cleaned = note?.trim() || null;
     if (cleaned && cleaned.length > MAX_ADMIN_INTERNAL_NOTE_LENGTH) {
       throw new BadRequestException(
@@ -542,9 +554,9 @@ export class AdminOrdersService {
   }
 
   async getTimeline(id: string) {
-    await this.findOne(id);
+    const order = await this.findOne(id);
     const events = await this.prisma.orderTimeline.findMany({
-      where: { orderId: id },
+      where: { orderId: order.id },
       orderBy: { createdAt: 'asc' },
     });
     return events.map((entry) => ({

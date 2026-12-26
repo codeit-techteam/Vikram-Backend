@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../common/database/prisma.service';
+import { isUuid } from '../../common/utils/record-id.util';
 import { HubInventoryRepository } from '../repositories/hub-inventory.repository';
 import type {
   HubProductEtaDto,
@@ -50,6 +51,9 @@ export class HubProductsService {
   }
 
   async findOne(hubId: string, productId: string) {
+    if (!isUuid(productId)) {
+      throw new NotFoundException('Product not found at this hub');
+    }
     const row = await this.prisma.hubInventory.findFirst({
       where: { hubId, productId },
       include: {

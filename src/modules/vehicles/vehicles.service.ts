@@ -5,9 +5,14 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma, VehicleStatus } from '../../../generated/prisma/client';
+import {
+  Prisma,
+  VehicleStatus,
+  VehicleType,
+} from '../../../generated/prisma/client';
 import type { VehicleDocumentType } from '../../../generated/prisma/client';
 import { parseOptionalEnumFilter } from '../../common/utils/prisma-enum-filter';
+import { isUuid } from '../../common/utils/record-id.util';
 import { PrismaService } from '../../common/database/prisma.service';
 import { R2StorageService } from '../../storage/r2.service';
 import { MEDIA_FOLDERS } from '../../storage/media-folders';
@@ -166,11 +171,14 @@ export class VehiclesService {
     if (query.driverId) where.driver = { id: query.driverId };
     if (query.search) {
       const q = query.search.trim();
+      const vehicleType = Object.values(VehicleType).find(
+        (value) => value === q.toUpperCase(),
+      );
       where.OR = [
         { registration: { contains: q, mode: 'insensitive' } },
         { manufacturer: { contains: q, mode: 'insensitive' } },
         { model: { contains: q, mode: 'insensitive' } },
-        { vehicleType: { equals: q.toUpperCase() as any } },
+        ...(vehicleType ? [{ vehicleType }] : []),
       ];
     }
 
@@ -280,9 +288,11 @@ export class VehiclesService {
   async findById(id: string, hubScope?: string) {
     const vehicle = await this.prisma.vehicle.findFirst({
       where: {
-        id,
         deletedAt: null,
         ...(hubScope ? { hubId: hubScope } : {}),
+        ...(isUuid(id)
+          ? { id }
+          : { registration: { equals: id, mode: 'insensitive' } }),
       },
       include: {
         ...vehicleInclude,
@@ -451,13 +461,16 @@ export class VehiclesService {
   ) {
     const existing = await this.prisma.vehicle.findFirst({
       where: {
-        id,
         deletedAt: null,
         ...(options?.hubScope ? { hubId: options.hubScope } : {}),
+        ...(isUuid(id)
+          ? { id }
+          : { registration: { equals: id, mode: 'insensitive' } }),
       },
       include: { driver: true },
     });
     if (!existing) throw new NotFoundException('Vehicle not found');
+    id = existing.id;
 
     if (
       options?.hubScope &&
@@ -746,9 +759,15 @@ export class VehiclesService {
     }>,
   ) {
     const existing = await this.prisma.vehicle.findFirst({
-      where: { id, deletedAt: null },
+      where: {
+        deletedAt: null,
+        ...(isUuid(id)
+          ? { id }
+          : { registration: { equals: id, mode: 'insensitive' } }),
+      },
     });
     if (!existing) throw new NotFoundException('Vehicle not found');
+    id = existing.id;
 
     await this.prisma.$transaction(async (tx) => {
       await tx.vehicle.update({
@@ -799,12 +818,15 @@ export class VehiclesService {
   ) {
     const existing = await this.prisma.vehicle.findFirst({
       where: {
-        id,
         deletedAt: null,
         ...(options?.hubScope ? { hubId: options.hubScope } : {}),
+        ...(isUuid(id)
+          ? { id }
+          : { registration: { equals: id, mode: 'insensitive' } }),
       },
     });
     if (!existing) throw new NotFoundException('Vehicle not found');
+    id = existing.id;
 
     const dispatchCount = await this.prisma.hubDispatch.count({
       where: { vehicleId: id },
@@ -834,9 +856,9 @@ export class VehiclesService {
   }
 
   async getDispatchHistory(id: string, hubScope?: string) {
-    await this.findById(id, hubScope);
+    const vehicle = await this.findById(id, hubScope);
     const rows = await this.prisma.hubDispatch.findMany({
-      where: { vehicleId: id },
+      where: { vehicleId: vehicle.id },
       orderBy: { createdAt: 'desc' },
       take: 50,
       include: {
@@ -868,7 +890,8 @@ export class VehiclesService {
     },
     hubScope?: string,
   ) {
-    await this.findById(vehicleId, hubScope);
+    const vehicle = await this.findById(vehicleId, hubScope);
+    vehicleId = vehicle.id;
 
     if (!ALLOWED_DOC_MIMES.has(dto.mimeType.toLowerCase())) {
       throw new BadRequestException(
@@ -916,7 +939,8 @@ export class VehiclesService {
     uploadedBy?: string,
     hubScope?: string,
   ) {
-    await this.findById(vehicleId, hubScope);
+    const vehicle = await this.findById(vehicleId, hubScope);
+    vehicleId = vehicle.id;
 
     if (!dto.storageKey.startsWith(`vehicles/${vehicleId}/`)) {
       throw new BadRequestException('Invalid storage key for this vehicle');
@@ -944,7 +968,8 @@ export class VehiclesService {
   }
 
   async listDocuments(vehicleId: string, hubScope?: string) {
-    await this.findById(vehicleId, hubScope);
+    const vehicle = await this.findById(vehicleId, hubScope);
+    vehicleId = vehicle.id;
     const docs = await this.prisma.vehicleDocument.findMany({
       where: { vehicleId },
       orderBy: { createdAt: 'desc' },
@@ -964,7 +989,9 @@ export class VehiclesService {
     documentId: string,
     hubScope?: string,
   ) {
-    await this.findById(vehicleId, hubScope);
+    const vehicle = await this.findById(vehicleId, hubScope);
+    vehicleId = vehicle.id;
+    if (!isUuid(documentId)) throw new NotFoundException('Document not found');
     const doc = await this.prisma.vehicleDocument.findFirst({
       where: { id: documentId, vehicleId },
     });

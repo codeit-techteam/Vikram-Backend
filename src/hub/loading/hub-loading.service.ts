@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../common/database/prisma.service';
 import { parseOptionalEnumFilter } from '../../common/utils/prisma-enum-filter';
+import { isUuid } from '../../common/utils/record-id.util';
 import { HubOperationStatus } from '../../../generated/prisma/client';
 import { HubOrderRepository } from '../repositories/hub-order.repository';
 import type {
@@ -57,6 +58,7 @@ export class HubLoadingService {
   }
 
   async findOne(hubId: string, id: string) {
+    if (!isUuid(id)) throw new NotFoundException('Loading record not found');
     const record = await this.prisma.hubLoadingRecord.findFirst({
       where: { id, hubId },
       include: {
@@ -73,10 +75,10 @@ export class HubLoadingService {
   }
 
   async start(hubId: string, dto: HubLoadingStartDto, startedBy: string) {
-    await this.orderRepo.findHubOrder(dto.orderId, hubId);
+    const orderId = await this.orderRepo.resolveHubOrderId(dto.orderId, hubId);
 
     return this.prisma.hubLoadingRecord.upsert({
-      where: { orderId: dto.orderId },
+      where: { orderId },
       update: {
         status: 'IN_PROGRESS',
         startedAt: new Date(),
@@ -84,7 +86,7 @@ export class HubLoadingService {
         notes: dto.notes,
       },
       create: {
-        orderId: dto.orderId,
+        orderId,
         hubId,
         status: 'IN_PROGRESS',
         startedAt: new Date(),

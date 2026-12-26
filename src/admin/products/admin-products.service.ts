@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../../common/database/prisma.service';
 import { parseOptionalEnumFilter } from '../../common/utils/prisma-enum-filter';
+import { isUuid } from '../../common/utils/record-id.util';
 import { CacheService } from '../../common/cache/cache.service';
 import { validateAndNormalizeCatalogAttributes } from '../../modules/catalog/catalog-validation';
 import {
@@ -150,6 +151,7 @@ export class AdminProductsService {
   }
 
   async findOne(id: string) {
+    if (!isUuid(id)) throw new NotFoundException('Product not found');
     const product = await this.prisma.product.findFirst({
       where: { id, deletedAt: null },
       include: {

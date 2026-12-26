@@ -27,6 +27,7 @@ import {
   parseOptionalEnumFilter,
   requireOrderStatusWhere,
 } from '../../common/utils/prisma-enum-filter';
+import { isUuid } from '../../common/utils/record-id.util';
 import { PrismaService } from '../../common/database/prisma.service';
 import { RedisService } from '../../common/database/redis.service';
 import {
@@ -62,11 +63,6 @@ import { AdminOrdersService } from '../orders/admin-orders.service';
 import { LoyaltyTransactionService } from '../../modules/loyalty/loyalty-transaction.service';
 import { mapAdminRoutingView } from '../../modules/coverage/hub-routing.logic';
 
-function isUuid(value: string): boolean {
-  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
-    value,
-  );
-}
 import { DeliveryBenefitService } from '../../modules/delivery/delivery-benefit.service';
 import {
   BULK_CANCELLED_STATUSES,
@@ -181,6 +177,9 @@ export class CustomerExecutiveService {
     customerId: string,
     admin: AuthenticatedAdmin,
   ) {
+    if (!isUuid(customerId)) {
+      throw new NotFoundException('Customer not found');
+    }
     const customer = await this.prisma.customer.findFirst({
       where: { id: customerId, deletedAt: null },
     });
@@ -212,7 +211,10 @@ export class CustomerExecutiveService {
 
   private async assertOrderAccess(orderId: string, admin: AuthenticatedAdmin) {
     const order = await this.prisma.order.findFirst({
-      where: { id: orderId, deletedAt: null },
+      where: {
+        deletedAt: null,
+        ...(isUuid(orderId) ? { id: orderId } : { orderNumber: orderId }),
+      },
       include: {
         customer: {
           select: { id: true, assignedExecutiveId: true },
@@ -1470,7 +1472,7 @@ export class CustomerExecutiveService {
       throw new BadRequestException('Only pending orders can be cancelled');
     }
     return this.ordersService.cancelOrder(
-      id,
+      order.id,
       { reason: dto.reason ?? 'Cancelled by customer executive' },
       admin.id,
     );
@@ -1482,6 +1484,7 @@ export class CustomerExecutiveService {
     admin: AuthenticatedAdmin,
   ) {
     const order = await this.assertOrderAccess(id, admin);
+    id = order.id;
     const address = await this.prisma.address.findFirst({
       where: {
         id: dto.addressId,
@@ -1515,9 +1518,9 @@ export class CustomerExecutiveService {
     dto: CeUpdateOrderPaymentDto,
     admin: AuthenticatedAdmin,
   ) {
-    await this.assertOrderAccess(id, admin);
+    const order = await this.assertOrderAccess(id, admin);
     return this.prisma.order.update({
-      where: { id },
+      where: { id: order.id },
       data: { paymentMethod: dto.paymentMethod as never },
     });
   }
@@ -2587,7 +2590,10 @@ export class CustomerExecutiveService {
   async findTicket(id: string, admin: AuthenticatedAdmin) {
     const scopedCustomerIds = await this.scopeCustomerIds(admin);
     const ticket = await this.prisma.supportTicket.findFirst({
-      where: { id, deletedAt: null },
+      where: {
+        deletedAt: null,
+        ...(isUuid(id) ? { id } : { ticketNumber: id }),
+      },
       include: {
         customer: { select: { id: true, phone: true, fullName: true } },
         order: { select: { id: true, orderNumber: true } },
@@ -2634,7 +2640,7 @@ export class CustomerExecutiveService {
       status === SupportTicketStatus.CLOSED ? new Date() : ticket.closedAt;
 
     const updated = await this.prisma.supportTicket.update({
-      where: { id },
+      where: { id: ticket.id },
       data: {
         status,
         priority: dto.priority ?? ticket.priority,
@@ -2747,6 +2753,9 @@ export class CustomerExecutiveService {
 
   async findExpertCallback(id: string, admin: AuthenticatedAdmin) {
     const scopedCustomerIds = await this.scopeCustomerIds(admin);
+    if (!isUuid(id)) {
+      throw new NotFoundException('Expert callback request not found');
+    }
     const row = await this.prisma.expertCallbackRequest.findFirst({
       where: { id },
       include: {
@@ -2774,7 +2783,7 @@ export class CustomerExecutiveService {
     const nextStatus = dto.status ?? existing.status;
 
     const updated = await this.prisma.expertCallbackRequest.update({
-      where: { id },
+      where: { id: existing.id },
       data: {
         status: nextStatus,
         executiveNotes:

@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../common/database/prisma.service';
+import { isUuid } from '../../common/utils/record-id.util';
 import { parseOptionalEnumFilter } from '../../common/utils/prisma-enum-filter';
 import { HubOrderRepository } from '../repositories/hub-order.repository';
 import type {
@@ -57,6 +58,7 @@ export class HubEmergencyService {
 
   async accept(hubId: string, id: string, updatedBy: string) {
     const emergency = await this.findHubEmergency(id, hubId);
+    id = emergency.id;
 
     await this.prisma.$transaction([
       this.prisma.emergencyOrder.update({
@@ -81,7 +83,8 @@ export class HubEmergencyService {
   }
 
   async setPriority(hubId: string, id: string, dto: HubEmergencyPriorityDto) {
-    await this.findHubEmergency(id, hubId);
+    const emergency = await this.findHubEmergency(id, hubId);
+    id = emergency.id;
 
     const updated = await this.prisma.emergencyOrder.update({
       where: { id },
@@ -99,6 +102,7 @@ export class HubEmergencyService {
 
   async complete(hubId: string, id: string, updatedBy: string) {
     const emergency = await this.findHubEmergency(id, hubId);
+    id = emergency.id;
 
     await this.prisma.$transaction([
       this.prisma.emergencyOrder.update({
@@ -123,6 +127,7 @@ export class HubEmergencyService {
   }
 
   private async findHubEmergency(id: string, hubId: string) {
+    if (!isUuid(id)) throw new NotFoundException('Emergency order not found');
     const emergency = await this.prisma.emergencyOrder.findFirst({
       where: { id, order: { hubId, deletedAt: null } },
       include: {

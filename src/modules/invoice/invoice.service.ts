@@ -12,6 +12,7 @@ import {
 import { EmailService } from '../../common/email/email.service';
 import { buildPaginationMeta } from '../../common/dto/pagination.dto';
 import { PrismaService } from '../../common/database/prisma.service';
+import { isUuid } from '../../common/utils/record-id.util';
 import { decimalToNumber } from '../orders/orders.constants';
 import type { AdminInvoiceQueryDto } from './dto/invoice-query.dto';
 import type { CustomerInvoiceQueryDto } from './dto/invoice-query.dto';
@@ -238,7 +239,12 @@ export class InvoiceService {
     invoiceId: string,
   ): Promise<{ buffer: Buffer; filename: string }> {
     const invoice = await this.prisma.invoice.findFirst({
-      where: { id: invoiceId, deletedAt: null },
+      where: {
+        deletedAt: null,
+        ...(isUuid(invoiceId)
+          ? { id: invoiceId }
+          : { invoiceNumber: invoiceId }),
+      },
       include: {
         order: {
           include: {
@@ -277,7 +283,10 @@ export class InvoiceService {
     orderId: string,
   ): Promise<OrderWithRelations> {
     const order = await this.prisma.order.findFirst({
-      where: { id: orderId, deletedAt: null },
+      where: {
+        deletedAt: null,
+        ...(isUuid(orderId) ? { id: orderId } : { orderNumber: orderId }),
+      },
       include: {
         customer: { include: { profile: true } },
         address: true,
@@ -367,7 +376,11 @@ export class InvoiceService {
     orderId: string,
   ): Promise<OrderWithRelations> {
     const order = await this.prisma.order.findFirst({
-      where: { id: orderId, customerId, deletedAt: null },
+      where: {
+        customerId,
+        deletedAt: null,
+        ...(isUuid(orderId) ? { id: orderId } : { orderNumber: orderId }),
+      },
       include: {
         customer: { include: { profile: true } },
         address: true,

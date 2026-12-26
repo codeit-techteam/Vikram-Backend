@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../common/database/prisma.service';
+import { isUuid } from '../../common/utils/record-id.util';
 import type { HubNotificationsQueryDto } from '../dto/hub.dto';
 
 @Injectable()
@@ -35,6 +36,7 @@ export class HubNotificationsService {
   }
 
   async markRead(hubId: string, id: string) {
+    if (!isUuid(id)) throw new NotFoundException('Notification not found');
     const notification = await this.prisma.hubNotification.findFirst({
       where: { id, hubId, deletedAt: null },
     });

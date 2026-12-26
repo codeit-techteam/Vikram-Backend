@@ -13,6 +13,7 @@ import {
   SupportTicketStatus,
 } from '../../../generated/prisma/client';
 import { PrismaService } from '../../common/database/prisma.service';
+import { isUuid } from '../../common/utils/record-id.util';
 import { CacheService } from '../../common/cache/cache.service';
 import { buildPaginationMeta } from '../../common/dto/pagination.dto';
 import { NotificationService } from '../notification/notification.service';
@@ -189,7 +190,8 @@ export class SupportMessageService {
     limit = 50,
     options: { includeInternal?: boolean; customerId?: string } = {},
   ): Promise<SupportMessageListResponseDto> {
-    await this.assertTicketAccess(ticketId, options);
+    const ticket = await this.assertTicketAccess(ticketId, options);
+    ticketId = ticket.id;
 
     const where: Prisma.SupportMessageWhereInput = {
       ticketId,
@@ -223,10 +225,11 @@ export class SupportMessageService {
       admin?: AuthenticatedAdmin;
     } = {},
   ): Promise<SupportConversationResponseDto> {
-    await this.assertTicketAccess(ticketId, {
+    const access = await this.assertTicketAccess(ticketId, {
       customerId: options.customerId,
       admin: options.admin,
     });
+    ticketId = access.id;
 
     const ticket = await this.prisma.supportTicket.findFirst({
       where: { id: ticketId, deletedAt: null },
@@ -279,7 +282,8 @@ export class SupportMessageService {
     reader: 'customer' | 'admin',
     options: { customerId?: string; admin?: AuthenticatedAdmin } = {},
   ): Promise<MarkMessagesReadResponseDto> {
-    await this.assertTicketAccess(ticketId, options);
+    const accessed = await this.assertTicketAccess(ticketId, options);
+    ticketId = accessed.id;
 
     const senderTypesToMark =
       reader === 'customer'
@@ -430,7 +434,10 @@ export class SupportMessageService {
 
   private async getActiveTicketOrThrow(ticketId: string) {
     const ticket = await this.prisma.supportTicket.findFirst({
-      where: { id: ticketId, deletedAt: null },
+      where: {
+        deletedAt: null,
+        ...(isUuid(ticketId) ? { id: ticketId } : { ticketNumber: ticketId }),
+      },
     });
     if (!ticket) {
       throw new NotFoundException('Support ticket not found');

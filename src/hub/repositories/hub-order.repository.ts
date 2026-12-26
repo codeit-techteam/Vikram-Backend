@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import type { OrderStatus, Prisma } from '../../../generated/prisma/client';
 import { PrismaService } from '../../common/database/prisma.service';
+import { isUuid } from '../../common/utils/record-id.util';
 import type { AuthenticatedHubUser } from '../auth/hub-jwt.strategy';
 
 @Injectable()
@@ -25,12 +26,20 @@ export class HubOrderRepository {
 
   async findHubOrder(orderId: string, hubId: string) {
     const order = await this.prisma.order.findFirst({
-      where: { id: orderId, ...this.hubScope(hubId) },
+      where: {
+        ...this.hubScope(hubId),
+        ...(isUuid(orderId) ? { id: orderId } : { orderNumber: orderId }),
+      },
     });
     if (!order) {
       throw new NotFoundException('Order not found for this hub');
     }
     return order;
+  }
+
+  async resolveHubOrderId(orderId: string, hubId: string): Promise<string> {
+    const order = await this.findHubOrder(orderId, hubId);
+    return order.id;
   }
 
   assertHubAccess(user: AuthenticatedHubUser, hubId: string): void {

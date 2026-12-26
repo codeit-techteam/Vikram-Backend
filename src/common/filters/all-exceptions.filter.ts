@@ -38,6 +38,12 @@ export class AllExceptionsFilter implements ExceptionFilter {
       if (exception instanceof Prisma.PrismaClientValidationError) {
         status = HttpStatus.BAD_REQUEST;
         exceptionResponse = 'Invalid filter or request value';
+      } else if (
+        exception instanceof Prisma.PrismaClientKnownRequestError &&
+        (exception.code === 'P2023' || exception.code === 'P2007')
+      ) {
+        status = HttpStatus.BAD_REQUEST;
+        exceptionResponse = 'Invalid identifier or request value';
       } else if (isDatabaseInfrastructureError(exception)) {
         const diagnostic = classifyDatabaseError(exception);
         status = HttpStatus.SERVICE_UNAVAILABLE;

@@ -12,6 +12,7 @@ import {
 } from '../../../generated/prisma/client';
 import { PrismaService } from '../../common/database/prisma.service';
 import { parseOptionalEnumFilter } from '../../common/utils/prisma-enum-filter';
+import { isUuid } from '../../common/utils/record-id.util';
 import { getOrderStatusLabel } from '../../modules/orders/order-lifecycle.constants';
 import { OrderEventsService } from '../../modules/orders/order-events.service';
 import {
@@ -715,12 +716,22 @@ export class HubDispatchService {
     return mapped;
   }
 
+  private dispatchLookupWhere(
+    hubId: string,
+    id: string,
+  ): Prisma.HubDispatchWhereInput {
+    const clauses: Prisma.HubDispatchWhereInput[] = [
+      { dispatchNo: id },
+      { trackingNo: id },
+      { order: { orderNumber: id } },
+    ];
+    if (isUuid(id)) clauses.unshift({ id });
+    return { hubId, OR: clauses };
+  }
+
   async getById(hubId: string, id: string) {
     const dispatch = await this.prisma.hubDispatch.findFirst({
-      where: {
-        hubId,
-        OR: [{ id }, { dispatchNo: id }, { trackingNo: id }],
-      },
+      where: this.dispatchLookupWhere(hubId, id),
       include: {
         driver: true,
         vehicle: true,
@@ -763,10 +774,19 @@ export class HubDispatchService {
     if (!dto.driverId || !dto.vehicleId) {
       throw new BadRequestException('driverId and vehicleId are required');
     }
+    if (!isUuid(dto.driverId) || !isUuid(dto.vehicleId)) {
+      throw new BadRequestException('driverId and vehicleId must be valid ids');
+    }
 
     const result = await this.prisma.$transaction(async (tx) => {
       const order = await tx.order.findFirst({
-        where: { id: dto.orderId, hubId, deletedAt: null },
+        where: {
+          hubId,
+          deletedAt: null,
+          ...(isUuid(dto.orderId)
+            ? { id: dto.orderId }
+            : { orderNumber: dto.orderId }),
+        },
         include: {
           customer: { select: { id: true, fullName: true, phone: true } },
           items: true,
@@ -844,7 +864,7 @@ export class HubDispatchService {
         where: {
           driverId: dto.driverId,
           status: { in: ['PENDING', 'IN_PROGRESS'] },
-          NOT: { orderId: dto.orderId },
+          NOT: { orderId: order.id },
         },
       });
       if (activeDriverDispatch) {
@@ -855,7 +875,7 @@ export class HubDispatchService {
         where: {
           vehicleId: dto.vehicleId,
           status: { in: ['PENDING', 'IN_PROGRESS'] },
-          NOT: { orderId: dto.orderId },
+          NOT: { orderId: order.id },
         },
       });
       if (activeVehicleDispatch) {
@@ -891,7 +911,7 @@ export class HubDispatchService {
       const trackingNo = generateTrackingNo();
 
       const dispatch = await tx.hubDispatch.upsert({
-        where: { orderId: dto.orderId },
+        where: { orderId: order.id },
         update: {
           driverId: dto.driverId,
           vehicleId: dto.vehicleId,
@@ -904,7 +924,7 @@ export class HubDispatchService {
           dispatchNo: order.dispatch?.dispatchNo ?? dispatchNo,
         },
         create: {
-          orderId: dto.orderId,
+          orderId: order.id,
           hubId,
           dispatchNo,
           trackingNo,
@@ -931,7 +951,7 @@ export class HubDispatchService {
         where: { id: dto.vehicleId },
         data: {
           status: 'OUT_FOR_DELIVERY',
-          currentOrderId: dto.orderId,
+          currentOrderId: order.id,
           currentDispatchId: dispatch.id,
         },
       });
@@ -943,13 +963,13 @@ export class HubDispatchService {
           toStatus: 'OUT_FOR_DELIVERY',
           changedBy: updatedBy,
           reason: `Dispatched ${dispatch.dispatchNo}`,
-          orderId: dto.orderId,
+          orderId: order.id,
           dispatchId: dispatch.id,
         },
       });
 
       const updatedOrder = await tx.order.update({
-        where: { id: dto.orderId },
+        where: { id: order.id },
         data: {
           orderStatus: 'OUT_FOR_DELIVERY',
           assignedDriverId: dto.driverId,
@@ -970,7 +990,7 @@ export class HubDispatchService {
       if (status === 'ACCEPTED_BY_HUB' || status === 'PROCESSING') {
         timelineRows.push(
           {
-            orderId: dto.orderId,
+            orderId: order.id,
             status: 'PICKING',
             updatedBy,
             updatedByRole: 'HUB_MANAGER',
@@ -978,7 +998,7 @@ export class HubDispatchService {
             remarks: 'Synced from Dispatch Planning',
           },
           {
-            orderId: dto.orderId,
+            orderId: order.id,
             status: 'PACKED',
             updatedBy,
             updatedByRole: 'HUB_MANAGER',
@@ -988,7 +1008,7 @@ export class HubDispatchService {
         );
       } else if (status === 'PICKING') {
         timelineRows.push({
-          orderId: dto.orderId,
+          orderId: order.id,
           status: 'PACKED',
           updatedBy,
           updatedByRole: 'HUB_MANAGER',
@@ -998,7 +1018,7 @@ export class HubDispatchService {
       }
       timelineRows.push(
         {
-          orderId: dto.orderId,
+          orderId: order.id,
           status: 'DRIVER_ASSIGNED',
           updatedBy,
           updatedByRole: 'HUB_MANAGER',
@@ -1006,7 +1026,7 @@ export class HubDispatchService {
           remarks: `Driver Assigned: ${driver.name}`,
         },
         {
-          orderId: dto.orderId,
+          orderId: order.id,
           status: 'OUT_FOR_DELIVERY',
           updatedBy,
           updatedByRole: 'HUB_MANAGER',
@@ -1079,9 +1099,9 @@ export class HubDispatchService {
       return this.planAndDispatch(hubId, dto, updatedBy);
     }
 
-    await this.orderRepo.findHubOrder(dto.orderId, hubId);
+    const order = await this.orderRepo.findHubOrder(dto.orderId, hubId);
     return this.prisma.hubDispatch.upsert({
-      where: { orderId: dto.orderId },
+      where: { orderId: order.id },
       update: {
         driverId: dto.driverId,
         vehicleId: dto.vehicleId,
@@ -1090,7 +1110,7 @@ export class HubDispatchService {
         deliverySlot: dto.deliverySlot,
       },
       create: {
-        orderId: dto.orderId,
+        orderId: order.id,
         hubId,
         dispatchNo: generateDispatchNo(),
         trackingNo: generateTrackingNo(),
@@ -1106,12 +1126,12 @@ export class HubDispatchService {
 
   async update(hubId: string, id: string, dto: HubDispatchUpdateDto) {
     const dispatch = await this.prisma.hubDispatch.findFirst({
-      where: { id, hubId },
+      where: this.dispatchLookupWhere(hubId, id),
     });
     if (!dispatch) throw new NotFoundException('Dispatch not found');
 
     return this.prisma.hubDispatch.update({
-      where: { id },
+      where: { id: dispatch.id },
       data: {
         ...(dto.driverId && { driverId: dto.driverId }),
         ...(dto.vehicleId && { vehicleId: dto.vehicleId }),
@@ -1223,10 +1243,7 @@ export class HubDispatchService {
 
   private async requireDispatch(hubId: string, id: string) {
     const dispatch = await this.prisma.hubDispatch.findFirst({
-      where: {
-        hubId,
-        OR: [{ id }, { dispatchNo: id }, { trackingNo: id }],
-      },
+      where: this.dispatchLookupWhere(hubId, id),
     });
     if (!dispatch) throw new NotFoundException('Dispatch not found');
     return dispatch;

@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import type { OrderStatus, Prisma } from '../../../generated/prisma/client';
 import { PrismaService } from '../../common/database/prisma.service';
 import { requireOrderStatusWhere } from '../../common/utils/prisma-enum-filter';
+import { isUuid } from '../../common/utils/record-id.util';
 import { LoyaltyTransactionService } from '../../modules/loyalty/loyalty-transaction.service';
 import { DeliveryBenefitService } from '../../modules/delivery/delivery-benefit.service';
 import { DeliverySlotService } from '../../modules/delivery/delivery-slot.service';
@@ -122,7 +123,10 @@ export class HubOrdersService {
 
   async findOne(hubId: string, orderId: string) {
     const order = await this.prisma.order.findFirst({
-      where: { id: orderId, ...this.orderRepo.hubScope(hubId) },
+      where: {
+        ...this.orderRepo.hubScope(hubId),
+        ...(isUuid(orderId) ? { id: orderId } : { orderNumber: orderId }),
+      },
       include: {
         ...this.orderRepo.orderDetailInclude(),
         invoice: { select: { id: true, invoiceNumber: true, status: true } },
@@ -303,7 +307,8 @@ export class HubOrdersService {
     remarks?: string,
     updatedByRole = 'HUB_MANAGER',
   ) {
-    await this.orderRepo.findHubOrder(orderId, hubId);
+    const existing = await this.orderRepo.findHubOrder(orderId, hubId);
+    orderId = existing.id;
     const message = remarks ?? getOrderStatusLabel(nextStatus);
 
     const [updated] = await this.prisma.$transaction([
@@ -468,6 +473,7 @@ export class HubOrdersService {
     dto: HubRejectOrderDto,
     updatedBy: string,
   ) {
+    orderId = await this.orderRepo.resolveHubOrderId(orderId, hubId);
     await this.releaseReservedStock(hubId, orderId);
     await this.loyaltyTransactionService.refundRedemptionForCancelledOrder(
       orderId,
@@ -583,6 +589,7 @@ export class HubOrdersService {
     updatedBy: string,
   ) {
     const order = await this.orderRepo.findHubOrder(orderId, hubId);
+    orderId = order.id;
 
     await this.prisma.hubDispatch.upsert({
       where: { orderId },
@@ -662,6 +669,7 @@ export class HubOrdersService {
     updatedBy: string,
   ) {
     const order = await this.orderRepo.findHubOrder(orderId, hubId);
+    orderId = order.id;
     const status = String(order.orderStatus);
     if (status !== 'OUT_FOR_DELIVERY' && status !== 'DISPATCHED') {
       throw new BadRequestException(
@@ -716,6 +724,7 @@ export class HubOrdersService {
     updatedBy: string,
   ) {
     const order = await this.orderRepo.findHubOrder(orderId, hubId);
+    orderId = order.id;
     const status = String(order.orderStatus);
     if (status !== 'OUT_FOR_DELIVERY' && status !== 'DISPATCHED') {
       throw new BadRequestException(
@@ -777,6 +786,7 @@ export class HubOrdersService {
     updatedBy: string,
   ) {
     const order = await this.orderRepo.findHubOrder(orderId, hubId);
+    orderId = order.id;
     const status = String(order.orderStatus);
     if (status !== 'OUT_FOR_DELIVERY' && status !== 'DISPATCHED') {
       throw new BadRequestException(
@@ -839,6 +849,7 @@ export class HubOrdersService {
     updatedBy: string,
   ) {
     const order = await this.orderRepo.findHubOrder(orderId, hubId);
+    orderId = order.id;
 
     if (order.orderStatus === 'DELIVERED') {
       return this.findOne(hubId, orderId);
@@ -865,6 +876,7 @@ export class HubOrdersService {
     updatedBy: string,
   ) {
     const order = await this.orderRepo.findHubOrder(orderId, hubId);
+    orderId = order.id;
 
     if (order.orderStatus === 'DELIVERED') {
       return this.findOne(hubId, orderId);
@@ -940,6 +952,7 @@ export class HubOrdersService {
     dto: HubCancelOrderDto,
     updatedBy: string,
   ) {
+    orderId = await this.orderRepo.resolveHubOrderId(orderId, hubId);
     await this.releaseReservedStock(hubId, orderId);
     const cancelled = await this.transitionOrder(
       hubId,
@@ -964,7 +977,7 @@ export class HubOrdersService {
   }
 
   async getTimeline(hubId: string, orderId: string) {
-    await this.orderRepo.findHubOrder(orderId, hubId);
+    orderId = await this.orderRepo.resolveHubOrderId(orderId, hubId);
     const events = await this.prisma.orderTimeline.findMany({
       where: { orderId },
       orderBy: { createdAt: 'asc' },
@@ -983,7 +996,7 @@ export class HubOrdersService {
     dto: HubTimelineEntryDto,
     updatedBy: string,
   ) {
-    await this.orderRepo.findHubOrder(orderId, hubId);
+    orderId = await this.orderRepo.resolveHubOrderId(orderId, hubId);
     return this.orderRepo.addTimeline(
       orderId,
       dto.status,
@@ -1001,7 +1014,7 @@ export class HubOrdersService {
     },
     updatedBy: string,
   ) {
-    await this.orderRepo.findHubOrder(orderId, hubId);
+    orderId = await this.orderRepo.resolveHubOrderId(orderId, hubId);
     const driver = await this.driversService.assertAssignable(
       dto.driverId,
       hubId,
@@ -1045,7 +1058,7 @@ export class HubOrdersService {
     dto: HubAssignVehicleDto,
     updatedBy: string,
   ) {
-    await this.orderRepo.findHubOrder(orderId, hubId);
+    orderId = await this.orderRepo.resolveHubOrderId(orderId, hubId);
     const vehicle = await this.prisma.vehicle.findFirst({
       where: { id: dto.vehicleId, hubId, isActive: true, deletedAt: null },
     });
@@ -1074,7 +1087,7 @@ export class HubOrdersService {
     dto: HubAssignLoaderDto,
     updatedBy: string,
   ) {
-    await this.orderRepo.findHubOrder(orderId, hubId);
+    orderId = await this.orderRepo.resolveHubOrderId(orderId, hubId);
     const loader = await this.prisma.hubUser.findFirst({
       where: { id: dto.loaderId, hubId, isActive: true, deletedAt: null },
     });
@@ -1102,7 +1115,7 @@ export class HubOrdersService {
     dto: HubAssignTeamDto,
     updatedBy: string,
   ) {
-    await this.orderRepo.findHubOrder(orderId, hubId);
+    orderId = await this.orderRepo.resolveHubOrderId(orderId, hubId);
 
     if (dto.driverId) {
       return this.assignDriver(
@@ -1142,6 +1155,7 @@ export class HubOrdersService {
     updatedBy: string,
   ) {
     const order = await this.orderRepo.findHubOrder(orderId, hubId);
+    orderId = order.id;
 
     if (!order.deliveryOtpVerified) {
       throw new BadRequestException(

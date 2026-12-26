@@ -4,6 +4,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '../../common/database/prisma.service';
+import { isUuid } from '../../common/utils/record-id.util';
 import { HubInventoryRepository } from '../repositories/hub-inventory.repository';
 import type {
   HubInventoryAdjustDto,
@@ -64,6 +65,7 @@ export class HubInventoryService {
   }
 
   async findOne(hubId: string, id: string) {
+    if (!isUuid(id)) throw new NotFoundException('Inventory item not found');
     const row = await this.prisma.hubInventory.findFirst({
       where: { id, hubId },
       include: this.inventoryRepo.inventoryInclude(),

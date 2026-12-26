@@ -12,6 +12,7 @@ import {
   SupportTicketStatus,
 } from '../../../generated/prisma/client';
 import { PrismaService } from '../../common/database/prisma.service';
+import { isUuid } from '../../common/utils/record-id.util';
 import { CacheService } from '../../common/cache/cache.service';
 import { buildPaginationMeta } from '../../common/dto/pagination.dto';
 import { NotificationService } from '../../modules/notification/notification.service';
@@ -109,7 +110,7 @@ export class AdminSupportService {
 
     await this.prisma.$transaction([
       this.prisma.supportTicket.update({
-        where: { id },
+        where: { id: ticket.id },
         data: {
           assignedExecutiveId: dto.executiveId,
           status:
@@ -120,7 +121,7 @@ export class AdminSupportService {
       }),
       this.prisma.supportTicketHistory.create({
         data: {
-          ticketId: id,
+          ticketId: ticket.id,
           action: SupportTicketHistoryAction.ASSIGNED,
           field: 'assignedExecutiveId',
           oldValue: oldExecutiveId,
@@ -149,10 +150,10 @@ export class AdminSupportService {
     dto: SendSupportMessageDto,
     admin: AuthenticatedAdmin,
   ) {
-    await this.getTicketWithAccessOrThrow(id, admin);
+    const ticket = await this.getTicketWithAccessOrThrow(id, admin);
     return this.messageService.sendMessage(
       {
-        ticketId: id,
+        ticketId: ticket.id,
         senderType: this.messageService.resolveAdminSenderType(admin),
         senderId: admin.id,
       },
@@ -166,22 +167,22 @@ export class AdminSupportService {
     limit: number,
     admin: AuthenticatedAdmin,
   ) {
-    await this.getTicketWithAccessOrThrow(id, admin);
-    await this.messageService.markMessagesRead(id, 'admin', { admin });
-    return this.messageService.getConversation(id, page, limit, {
+    const ticket = await this.getTicketWithAccessOrThrow(id, admin);
+    await this.messageService.markMessagesRead(ticket.id, 'admin', { admin });
+    return this.messageService.getConversation(ticket.id, page, limit, {
       includeInternal: true,
       admin,
     });
   }
 
   async markMessagesRead(id: string, admin: AuthenticatedAdmin) {
-    await this.getTicketWithAccessOrThrow(id, admin);
-    return this.messageService.markMessagesRead(id, 'admin', { admin });
+    const ticket = await this.getTicketWithAccessOrThrow(id, admin);
+    return this.messageService.markMessagesRead(ticket.id, 'admin', { admin });
   }
 
   async getUnreadCount(id: string, admin: AuthenticatedAdmin) {
-    await this.getTicketWithAccessOrThrow(id, admin);
-    return this.messageService.getUnreadCount(id, 'admin', { admin });
+    const ticket = await this.getTicketWithAccessOrThrow(id, admin);
+    return this.messageService.getUnreadCount(ticket.id, 'admin', { admin });
   }
 
   async addInternalNote(
@@ -190,11 +191,11 @@ export class AdminSupportService {
     admin: AuthenticatedAdmin,
   ): Promise<SupportTicketDetailDto> {
     const note = dto.note;
-    await this.getTicketWithAccessOrThrow(id, admin);
+    const ticket = await this.getTicketWithAccessOrThrow(id, admin);
 
     await this.messageService.sendMessage(
       {
-        ticketId: id,
+        ticketId: ticket.id,
         senderType: this.messageService.resolveAdminSenderType(admin),
         senderId: admin.id,
         isInternal: true,
@@ -237,10 +238,10 @@ export class AdminSupportService {
     const historyAction = this.statusHistoryAction(dto.status);
 
     await this.prisma.$transaction([
-      this.prisma.supportTicket.update({ where: { id }, data }),
+      this.prisma.supportTicket.update({ where: { id: ticket.id }, data }),
       this.prisma.supportTicketHistory.create({
         data: {
-          ticketId: id,
+          ticketId: ticket.id,
           action: historyAction,
           field: 'status',
           oldValue: ticket.status,
@@ -280,12 +281,12 @@ export class AdminSupportService {
 
     await this.prisma.$transaction([
       this.prisma.supportTicket.update({
-        where: { id },
+        where: { id: ticket.id },
         data: { priority: dto.priority },
       }),
       this.prisma.supportTicketHistory.create({
         data: {
-          ticketId: id,
+          ticketId: ticket.id,
           action: SupportTicketHistoryAction.PRIORITY_CHANGED,
           field: 'priority',
           oldValue: ticket.priority,
@@ -323,7 +324,7 @@ export class AdminSupportService {
 
     await this.prisma.$transaction([
       this.prisma.supportTicket.update({
-        where: { id },
+        where: { id: ticket.id },
         data: {
           status: SupportTicketStatus.REOPENED,
           resolvedAt: null,
@@ -332,7 +333,7 @@ export class AdminSupportService {
       }),
       this.prisma.supportTicketHistory.create({
         data: {
-          ticketId: id,
+          ticketId: ticket.id,
           action: SupportTicketHistoryAction.REOPENED,
           field: 'status',
           oldValue: ticket.status,
@@ -352,10 +353,10 @@ export class AdminSupportService {
     dto: SendSupportMessageDto,
     admin: AuthenticatedAdmin,
   ) {
-    await this.getTicketWithAccessOrThrow(id, admin);
+    const ticket = await this.getTicketWithAccessOrThrow(id, admin);
     return this.messageService.sendMessage(
       {
-        ticketId: id,
+        ticketId: ticket.id,
         senderType: this.messageService.resolveAdminSenderType(admin),
         senderId: admin.id,
       },
@@ -414,7 +415,10 @@ export class AdminSupportService {
 
   private async getTicketOrThrow(id: string) {
     const ticket = await this.prisma.supportTicket.findFirst({
-      where: { id, deletedAt: null },
+      where: {
+        deletedAt: null,
+        ...(isUuid(id) ? { id } : { ticketNumber: id }),
+      },
     });
     if (!ticket) {
       throw new NotFoundException('Support ticket not found');
@@ -427,7 +431,10 @@ export class AdminSupportService {
     admin: AuthenticatedAdmin,
   ) {
     const ticket = await this.prisma.supportTicket.findFirst({
-      where: { id, deletedAt: null },
+      where: {
+        deletedAt: null,
+        ...(isUuid(id) ? { id } : { ticketNumber: id }),
+      },
       include: {
         ...ticketInclude,
         messages: {
