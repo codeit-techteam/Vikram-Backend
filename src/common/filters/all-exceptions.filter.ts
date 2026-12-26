@@ -13,6 +13,7 @@ import {
   isDatabaseInfrastructureError,
 } from '../database/postgres-url';
 import { classifyRedisError } from '../database/redis-errors';
+import { Prisma } from '../../../generated/prisma/client';
 
 @Catch()
 export class AllExceptionsFilter implements ExceptionFilter {
@@ -34,7 +35,10 @@ export class AllExceptionsFilter implements ExceptionFilter {
         : 'Internal server error';
 
     if (!(exception instanceof HttpException)) {
-      if (isDatabaseInfrastructureError(exception)) {
+      if (exception instanceof Prisma.PrismaClientValidationError) {
+        status = HttpStatus.BAD_REQUEST;
+        exceptionResponse = 'Invalid filter or request value';
+      } else if (isDatabaseInfrastructureError(exception)) {
         const diagnostic = classifyDatabaseError(exception);
         status = HttpStatus.SERVICE_UNAVAILABLE;
         exceptionResponse =

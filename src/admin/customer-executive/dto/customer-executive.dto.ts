@@ -788,6 +788,13 @@ export class CeOrdersQueryDto extends CePaginationQueryDto {
   @IsString()
   status?: string;
 
+  @ApiPropertyOptional({
+    description: 'UI bucket such as IN_TRANSIT when status is omitted.',
+  })
+  @IsOptional()
+  @IsString()
+  statusGroup?: string;
+
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()

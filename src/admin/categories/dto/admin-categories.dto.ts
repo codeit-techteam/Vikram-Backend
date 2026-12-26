@@ -5,6 +5,7 @@ import {
   IsBoolean,
   IsInt,
   IsArray,
+  ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 
@@ -33,8 +34,20 @@ export class UpdateCategoryDto {
   @ApiPropertyOptional() @IsOptional() @IsString() status?: string;
 }
 
+export class ReorderCategoryItemDto {
+  @ApiProperty()
+  @IsString()
+  id!: string;
+
+  @ApiProperty()
+  @IsInt()
+  displayOrder!: number;
+}
+
 export class ReorderCategoriesDto {
-  @ApiProperty({ type: [Object] })
+  @ApiProperty({ type: [ReorderCategoryItemDto] })
   @IsArray()
-  items: Array<{ id: string; displayOrder: number }>;
+  @ValidateNested({ each: true })
+  @Type(() => ReorderCategoryItemDto)
+  items!: ReorderCategoryItemDto[];
 }

@@ -4,6 +4,7 @@ import {
   OrderStatus,
 } from '../../../generated/prisma/client';
 import { PrismaService } from '../../common/database/prisma.service';
+import { parseOptionalEnumFilter } from '../../common/utils/prisma-enum-filter';
 import type { EmergencyListOptions } from './dto/admin-emergency.dto';
 
 @Injectable()
@@ -15,7 +16,12 @@ export class AdminEmergencyService {
     const limit = query.limit ?? 20;
     const skip = (page - 1) * limit;
     const where: Record<string, unknown> = {};
-    if (query.status) where['status'] = query.status;
+    if (query.status) {
+      where['status'] = parseOptionalEnumFilter(
+        query.status,
+        EmergencyOrderStatus,
+      );
+    }
     if (query.customerIds !== undefined && query.customerIds !== null) {
       where['customerId'] = {
         in: query.customerIds.length ? query.customerIds : ['__none__'],

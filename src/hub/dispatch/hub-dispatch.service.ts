@@ -5,12 +5,13 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import type {
+import {
   HubOperationStatus,
-  OrderStatus,
-  Prisma,
+  type OrderStatus,
+  type Prisma,
 } from '../../../generated/prisma/client';
 import { PrismaService } from '../../common/database/prisma.service';
+import { parseOptionalEnumFilter } from '../../common/utils/prisma-enum-filter';
 import { getOrderStatusLabel } from '../../modules/orders/order-lifecycle.constants';
 import { OrderEventsService } from '../../modules/orders/order-events.service';
 import {
@@ -28,6 +29,7 @@ import type {
   HubVerifyDeliveryOtpDto,
 } from '../dto/hub.dto';
 import { HubOrdersService } from '../orders/hub-orders.service';
+import { PENDING_DISPATCH_STATUSES } from '../constants/hub.constants';
 
 /** Estimate order weight in tons from line items (kg → tons, ton/t as-is). */
 function estimateOrderWeightTons(
@@ -62,16 +64,28 @@ function estimateOrderWeightTons(
   return hasWeight ? tons : null;
 }
 
-const PENDING_DISPATCH_STATUSES: OrderStatus[] = [
-  'PACKED',
-  'READY_FOR_DISPATCH',
-];
-
 const ACTIVE_ORDER_STATUSES: OrderStatus[] = [
   'DRIVER_ASSIGNED',
   'OUT_FOR_DELIVERY',
   'DISPATCHED',
 ];
+
+function pendingDispatchWhere(hubId: string): Prisma.OrderWhereInput {
+  return {
+    hubId,
+    deletedAt: null,
+    orderStatus: { in: PENDING_DISPATCH_STATUSES },
+    OR: [
+      { dispatch: null },
+      { dispatch: { status: { in: ['PENDING', 'CANCELLED'] } } },
+    ],
+    NOT: {
+      orderStatus: {
+        in: ['OUT_FOR_DELIVERY', 'DISPATCHED', 'DELIVERED', 'CANCELLED'],
+      },
+    },
+  };
+}
 
 function generateTrackingNo(): string {
   return `TRK-${Date.now().toString(36).toUpperCase()}${Math.floor(Math.random() * 900 + 100)}`;
@@ -134,7 +148,11 @@ export class HubDispatchService {
 
     const where: Prisma.HubDispatchWhereInput = { hubId };
     if (query.status) {
-      where.status = query.status as HubOperationStatus;
+      const status = parseOptionalEnumFilter(
+        query.status,
+        HubOperationStatus,
+      );
+      if (status) where.status = status;
     }
 
     const [data, total] = await Promise.all([
@@ -170,23 +188,10 @@ export class HubDispatchService {
     };
   }
 
-  /** Orders assigned to hub, ready for dispatch, not already dispatched. */
+  /** Orders assigned to hub that still need vehicle/driver allocation. */
   async getPendingOrders(hubId: string) {
     const orders = await this.prisma.order.findMany({
-      where: {
-        hubId,
-        deletedAt: null,
-        orderStatus: { in: PENDING_DISPATCH_STATUSES },
-        OR: [
-          { dispatch: null },
-          { dispatch: { status: { in: ['PENDING', 'CANCELLED'] } } },
-        ],
-        NOT: {
-          orderStatus: {
-            in: ['OUT_FOR_DELIVERY', 'DISPATCHED', 'DELIVERED', 'CANCELLED'],
-          },
-        },
-      },
+      where: pendingDispatchWhere(hubId),
       orderBy: [
         { isEmergency: 'desc' },
         { priorityOrder: 'desc' },
@@ -233,6 +238,8 @@ export class HubDispatchService {
         orderNumber: order.orderNumber,
         label: `${order.orderNumber} — ${order.customer.fullName}`,
         customer: order.customer.fullName,
+        orderStatus: order.orderStatus,
+        statusLabel: getOrderStatusLabel(order.orderStatus),
         customerPhone: order.customer.phone,
         location,
         address: location,
@@ -482,11 +489,7 @@ export class HubDispatchService {
         where: { hubId, status: 'IN_PROGRESS' },
       }),
       this.prisma.order.count({
-        where: {
-          hubId,
-          deletedAt: null,
-          orderStatus: { in: PENDING_DISPATCH_STATUSES },
-        },
+        where: pendingDispatchWhere(hubId),
       }),
     ]);
 
@@ -781,13 +784,7 @@ export class HubDispatchService {
       ) {
         throw new ConflictException(`Order already ${status}`);
       }
-      if (
-        !PENDING_DISPATCH_STATUSES.includes(status) &&
-        status !== 'DRIVER_ASSIGNED' &&
-        status !== 'PICKING' &&
-        status !== 'ACCEPTED_BY_HUB' &&
-        status !== 'PROCESSING'
-      ) {
+      if (!PENDING_DISPATCH_STATUSES.includes(status)) {
         throw new BadRequestException(
           `Order status ${status} is not ready for dispatch planning`,
         );
@@ -962,26 +959,63 @@ export class HubDispatchService {
         },
       });
 
-      await tx.orderTimeline.createMany({
-        data: [
+      const timelineRows: Array<{
+        orderId: string;
+        status: OrderStatus;
+        updatedBy: string;
+        updatedByRole: string;
+        message: string;
+        remarks: string;
+      }> = [];
+      if (status === 'ACCEPTED_BY_HUB' || status === 'PROCESSING') {
+        timelineRows.push(
           {
             orderId: dto.orderId,
-            status: 'DRIVER_ASSIGNED',
+            status: 'PICKING',
             updatedBy,
             updatedByRole: 'HUB_MANAGER',
-            message: `Driver Assigned: ${driver.name}`,
-            remarks: `Driver Assigned: ${driver.name}`,
+            message: 'Picking completed during dispatch planning',
+            remarks: 'Synced from Dispatch Planning',
           },
           {
             orderId: dto.orderId,
-            status: 'OUT_FOR_DELIVERY',
+            status: 'PACKED',
             updatedBy,
             updatedByRole: 'HUB_MANAGER',
-            message: `Dispatched — ${dispatch.dispatchNo}`,
-            remarks: dto.remarks ?? `Vehicle ${vehicle.registration}`,
+            message: 'Packed during dispatch planning',
+            remarks: 'Synced from Dispatch Planning',
           },
-        ],
-      });
+        );
+      } else if (status === 'PICKING') {
+        timelineRows.push({
+          orderId: dto.orderId,
+          status: 'PACKED',
+          updatedBy,
+          updatedByRole: 'HUB_MANAGER',
+          message: 'Packed during dispatch planning',
+          remarks: 'Synced from Dispatch Planning',
+        });
+      }
+      timelineRows.push(
+        {
+          orderId: dto.orderId,
+          status: 'DRIVER_ASSIGNED',
+          updatedBy,
+          updatedByRole: 'HUB_MANAGER',
+          message: `Driver Assigned: ${driver.name}`,
+          remarks: `Driver Assigned: ${driver.name}`,
+        },
+        {
+          orderId: dto.orderId,
+          status: 'OUT_FOR_DELIVERY',
+          updatedBy,
+          updatedByRole: 'HUB_MANAGER',
+          message: `Dispatched — ${dispatch.dispatchNo}`,
+          remarks: dto.remarks ?? `Vehicle ${vehicle.registration}`,
+        },
+      );
+
+      await tx.orderTimeline.createMany({ data: timelineRows });
 
       await tx.hubNotification.create({
         data: {

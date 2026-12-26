@@ -20,6 +20,19 @@ export const HUB_ACCESS_ROLES = [
 
 export type HubAccessRole = (typeof HUB_ACCESS_ROLES)[number];
 
+/**
+ * Orders a hub can allocate in Dispatch Planning.
+ * Includes accepted / picking / packed work so Orders and Dispatch stay in sync.
+ */
+export const PENDING_DISPATCH_STATUSES: OrderStatus[] = [
+  'ACCEPTED_BY_HUB',
+  'PROCESSING',
+  'PICKING',
+  'PACKED',
+  'READY_FOR_DISPATCH',
+  'DRIVER_ASSIGNED',
+];
+
 export const HUB_ORDER_FILTER_MAP: Record<string, OrderStatus[]> = {
   pending: ORDER_STATUS_BUCKETS.pending,
   accepted: ['ACCEPTED_BY_HUB', 'PROCESSING'],

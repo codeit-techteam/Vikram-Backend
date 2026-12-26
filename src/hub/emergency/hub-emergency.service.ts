@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../common/database/prisma.service';
+import { parseOptionalEnumFilter } from '../../common/utils/prisma-enum-filter';
 import { HubOrderRepository } from '../repositories/hub-order.repository';
 import type {
   HubEmergencyPriorityDto,
@@ -21,7 +22,15 @@ export class HubEmergencyService {
     const where: Record<string, unknown> = {
       order: { hubId, deletedAt: null },
     };
-    if (query.status) where['status'] = query.status;
+    if (query.status) {
+      where['status'] = parseOptionalEnumFilter(query.status, [
+        'NEW',
+        'APPROVED',
+        'REJECTED',
+        'ASSIGNED',
+        'COMPLETED',
+      ]);
+    }
 
     const [data, total] = await Promise.all([
       this.prisma.emergencyOrder.findMany({

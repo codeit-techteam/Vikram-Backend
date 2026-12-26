@@ -40,6 +40,10 @@ export class AdminCategoriesService {
   }
 
   async create(dto: CreateCategoryDto) {
+    const maxOrder = await this.prisma.category.aggregate({
+      where: { deletedAt: null },
+      _max: { displayOrder: true },
+    });
     const cat = await this.prisma.category.create({
       data: {
         name: dto.name,
@@ -50,7 +54,7 @@ export class AdminCategoriesService {
         iconUrl: dto.iconUrl,
         parentId: dto.parentId,
         isFeatured: dto.isFeatured ?? false,
-        displayOrder: dto.displayOrder ?? 0,
+        displayOrder: dto.displayOrder ?? (maxOrder._max.displayOrder ?? 0) + 1,
         status: (dto.status as any) ?? 'ACTIVE',
       },
     });
@@ -108,7 +112,7 @@ export class AdminCategoriesService {
   }
 
   async reorder(dto: ReorderCategoriesDto) {
-    await Promise.all(
+    await this.prisma.$transaction(
       dto.items.map((item) =>
         this.prisma.category.update({
           where: { id: item.id },

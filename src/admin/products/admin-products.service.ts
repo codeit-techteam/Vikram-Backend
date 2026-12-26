@@ -5,6 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '../../common/database/prisma.service';
+import { parseOptionalEnumFilter } from '../../common/utils/prisma-enum-filter';
 import { CacheService } from '../../common/cache/cache.service';
 import { validateAndNormalizeCatalogAttributes } from '../../modules/catalog/catalog-validation';
 import {
@@ -79,7 +80,13 @@ export class AdminProductsService {
       ];
     }
     if (query.categoryId) where['categoryId'] = query.categoryId;
-    if (query.status) where['entityStatus'] = query.status;
+    if (query.status) {
+      where['entityStatus'] = parseOptionalEnumFilter(
+        query.status,
+        ['ACTIVE', 'INACTIVE', 'DRAFT'],
+        { LIVE: 'ACTIVE', PUBLISHED: 'ACTIVE' },
+      );
+    }
     const productType =
       normalizeBrickProductType(query.productType) ?? query.productType;
     const grade = normalizeBrickGrade(query.grade) ?? query.grade;

@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../common/database/prisma.service';
 import { getTodayRange } from '../common/hub-date.util';
 import { HubInventoryRepository } from '../repositories/hub-inventory.repository';
+import { PENDING_DISPATCH_STATUSES } from '../constants/hub.constants';
 
 @Injectable()
 export class HubDashboardService {
@@ -52,13 +53,21 @@ export class HubDashboardService {
         },
       }),
       this.prisma.order.count({
-        where: { ...hubScope, orderStatus: 'READY_FOR_DISPATCH' },
+        where: { ...hubScope, orderStatus: { in: PENDING_DISPATCH_STATUSES } },
       }),
       this.prisma.order.count({
-        where: { ...hubScope, orderStatus: { in: ['PROCESSING', 'PACKED'] } },
+        where: {
+          ...hubScope,
+          orderStatus: {
+            in: ['ACCEPTED_BY_HUB', 'PROCESSING', 'PICKING'],
+          },
+        },
       }),
       this.prisma.order.count({
-        where: { ...hubScope, orderStatus: 'DISPATCHED' },
+        where: {
+          ...hubScope,
+          orderStatus: { in: ['OUT_FOR_DELIVERY', 'DISPATCHED'] },
+        },
       }),
       this.prisma.order.count({
         where: { ...hubScope, orderStatus: 'DELIVERED' },
@@ -109,7 +118,7 @@ export class HubDashboardService {
       this.prisma.order.count({
         where: {
           ...hubScope,
-          orderStatus: 'DISPATCHED',
+          orderStatus: { in: ['OUT_FOR_DELIVERY', 'DISPATCHED'] },
           dispatchedAt: { gte: start, lt: end },
         },
       }),

@@ -177,6 +177,53 @@ export function resolveStatusInput(input: string): OrderStatus | null {
   return null;
 }
 
+/** Admin / CE UI buckets that are not native OrderStatus enum values. */
+export const ADMIN_UI_ORDER_STATUS_BUCKETS: Record<string, OrderStatus[]> = {
+  ACTIVE: [
+    'PENDING',
+    'CONFIRMED',
+    'HUB_ASSIGNED',
+    'AWAITING_HUB_ALLOCATION',
+  ],
+  HUB_PROCESSING: [
+    'ACCEPTED_BY_HUB',
+    'PROCESSING',
+    'PICKING',
+    'PACKED',
+    'READY_FOR_DISPATCH',
+  ],
+  IN_TRANSIT: ['DRIVER_ASSIGNED', 'OUT_FOR_DELIVERY', 'DISPATCHED'],
+};
+
+export type OrderStatusWhere = OrderStatus | { in: OrderStatus[] };
+
+/**
+ * Resolve a list filter to a Prisma orderStatus clause.
+ * Returns undefined for empty/ALL, 'INVALID' for unknown values.
+ */
+export function resolveOrderStatusWhere(
+  input?: string | null,
+): OrderStatusWhere | undefined | 'INVALID' {
+  if (input == null) return undefined;
+  const raw = String(input).trim();
+  if (!raw) return undefined;
+
+  const upper = raw.toUpperCase().replace(/-/g, '_');
+  if (upper === 'ALL') return undefined;
+
+  const uiBucket = ADMIN_UI_ORDER_STATUS_BUCKETS[upper];
+  if (uiBucket) return { in: uiBucket };
+
+  const resolved = resolveStatusInput(raw);
+  if (resolved) return resolved;
+
+  const namedBucket =
+    ORDER_STATUS_BUCKETS[raw.toLowerCase() as keyof typeof ORDER_STATUS_BUCKETS];
+  if (namedBucket) return { in: [...namedBucket] };
+
+  return 'INVALID';
+}
+
 export const ORDER_UPDATED_EVENT = 'ORDER_UPDATED';
 
 /** Primary Socket.IO event for customer apps. */

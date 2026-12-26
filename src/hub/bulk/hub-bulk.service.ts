@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../common/database/prisma.service';
+import { requireOrderStatusWhere } from '../../common/utils/prisma-enum-filter';
 import type { HubBulkQueryDto } from '../dto/hub.dto';
 
 @Injectable()
@@ -16,7 +17,10 @@ export class HubBulkService {
       hubId,
       deletedAt: null,
     };
-    if (query.status) where['orderStatus'] = query.status;
+    if (query.status) {
+      const resolved = requireOrderStatusWhere(query.status);
+      if (resolved) where['orderStatus'] = resolved;
+    }
 
     const [data, total] = await Promise.all([
       this.prisma.order.findMany({

@@ -10,8 +10,11 @@ import { getTodayRange } from '../../hub/common/hub-date.util';
 import {
   getOrderStatusLabel,
   ORDER_STATUS_BUCKETS,
-  resolveStatusInput,
 } from '../../modules/orders/order-lifecycle.constants';
+import {
+  parseOptionalEnumFilter,
+  requireOrderStatusWhere,
+} from '../../common/utils/prisma-enum-filter';
 import type {
   AdminHubOrdersExportQueryDto,
   AdminHubOrdersQueryDto,
@@ -497,12 +500,8 @@ export class AdminHubOrdersService {
     if (query.tab) {
       this.applyTabFilter(where, query.tab);
     } else if (query.orderStatus) {
-      const resolved = resolveStatusInput(query.orderStatus);
-      if (resolved) {
-        where.orderStatus = resolved;
-      } else {
-        where.orderStatus = query.orderStatus as OrderStatus;
-      }
+      const resolved = requireOrderStatusWhere(query.orderStatus);
+      if (resolved) where.orderStatus = resolved;
     } else if (query.statusGroup) {
       where.orderStatus = {
         in: this.statusGroupToStatuses(query.statusGroup),
@@ -514,7 +513,12 @@ export class AdminHubOrdersService {
     }
 
     if (query.paymentStatus) {
-      where.paymentStatus = query.paymentStatus.toUpperCase() as PaymentStatus;
+      where.paymentStatus = parseOptionalEnumFilter(
+        query.paymentStatus,
+        PaymentStatus,
+        {},
+        'paymentStatus',
+      );
     }
 
     if (query.customerType) {

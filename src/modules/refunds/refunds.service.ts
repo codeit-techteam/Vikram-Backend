@@ -16,6 +16,7 @@ import {
   RefundRequestStatus,
 } from '../../../generated/prisma/client';
 import { PrismaService } from '../../common/database/prisma.service';
+import { parseOptionalEnumFilter } from '../../common/utils/prisma-enum-filter';
 import { decimalToNumber, toMoney } from '../../common/shopping/pricing.util';
 import { rupeesToPaise } from '../payments/razorpay.crypto';
 import { PaymentsService } from '../payments/payments.service';
@@ -485,7 +486,12 @@ export class RefundsService {
     const limit =
       query.limit && query.limit > 0 ? Math.min(query.limit, 100) : 20;
     const where: Prisma.RefundRequestWhereInput = {};
-    if (query.status) where.status = query.status as RefundRequestStatus;
+    if (query.status) {
+      where.status = parseOptionalEnumFilter(
+        query.status,
+        RefundRequestStatus,
+      );
+    }
     if (query.fromDate || query.toDate) {
       where.createdAt = {
         ...(query.fromDate ? { gte: new Date(query.fromDate) } : {}),

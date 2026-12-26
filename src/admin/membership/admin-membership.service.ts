@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { EntityStatus } from '../../../generated/prisma/client';
 import { PrismaService } from '../../common/database/prisma.service';
+import { parseOptionalEnumFilter } from '../../common/utils/prisma-enum-filter';
 import type {
   CreateMembershipPlanDto,
   UpdateMembershipPlanDto,
@@ -78,7 +79,12 @@ export class AdminMembershipService {
         where['status'] = 'ACTIVE';
         where['expiryDate'] = { lte: soon, gte: new Date() };
       } else {
-        where['status'] = query.status;
+        where['status'] = parseOptionalEnumFilter(query.status, [
+          'ACTIVE',
+          'EXPIRED',
+          'CANCELLED',
+          'PENDING',
+        ]);
       }
     }
     if (search) {

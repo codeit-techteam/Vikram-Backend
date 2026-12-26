@@ -1,5 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../common/database/prisma.service';
+import { parseOptionalEnumFilter } from '../../common/utils/prisma-enum-filter';
+import { HubOperationStatus } from '../../../generated/prisma/client';
 import { HubOrderRepository } from '../repositories/hub-order.repository';
 import type {
   HubLoadingCompleteDto,
@@ -20,7 +22,13 @@ export class HubLoadingService {
     const skip = (page - 1) * limit;
 
     const where: Record<string, unknown> = { hubId };
-    if (query.status) where['status'] = query.status;
+    if (query.status) {
+      const status = parseOptionalEnumFilter(
+        query.status,
+        HubOperationStatus,
+      );
+      if (status) where['status'] = status;
+    }
 
     const [data, total] = await Promise.all([
       this.prisma.hubLoadingRecord.findMany({

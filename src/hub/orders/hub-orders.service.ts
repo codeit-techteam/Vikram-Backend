@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { OrderStatus, Prisma } from '../../../generated/prisma/client';
 import { PrismaService } from '../../common/database/prisma.service';
+import { requireOrderStatusWhere } from '../../common/utils/prisma-enum-filter';
 import { LoyaltyTransactionService } from '../../modules/loyalty/loyalty-transaction.service';
 import { DeliveryBenefitService } from '../../modules/delivery/delivery-benefit.service';
 import { DeliverySlotService } from '../../modules/delivery/delivery-slot.service';
@@ -57,7 +58,8 @@ export class HubOrdersService {
     const where: Prisma.OrderWhereInput = { ...this.orderRepo.hubScope(hubId) };
 
     if (query.status) {
-      where.orderStatus = query.status;
+      const resolved = requireOrderStatusWhere(query.status);
+      if (resolved) where.orderStatus = resolved;
     } else if (query.filter) {
       if (query.filter === 'emergency') {
         where.isEmergency = true;

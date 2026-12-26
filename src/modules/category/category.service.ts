@@ -33,7 +33,7 @@ export class CategoryService {
         isVisible: true,
         ...(featured ? { isFeatured: true } : {}),
       },
-      orderBy: [{ displayOrder: 'asc' }, { priority: 'desc' }, { name: 'asc' }],
+      orderBy: [{ displayOrder: 'asc' }, { name: 'asc' }],
       include: {
         _count: {
           select: {
@@ -61,7 +61,7 @@ export class CategoryService {
         isVisible: true,
         parentId: null,
       },
-      orderBy: [{ displayOrder: 'asc' }, { priority: 'desc' }],
+      orderBy: [{ displayOrder: 'asc' }, { name: 'asc' }],
       take: limit,
       include: {
         _count: {

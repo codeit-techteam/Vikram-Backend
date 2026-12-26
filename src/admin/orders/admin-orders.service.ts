@@ -10,6 +10,7 @@ import {
   ORDER_STATUS_TRANSITIONS,
   resolveStatusInput,
 } from '../../modules/orders/order-lifecycle.constants';
+import { requireOrderStatusWhere } from '../../common/utils/prisma-enum-filter';
 import { OrderEventsService } from '../../modules/orders/order-events.service';
 import { LoyaltyTransactionService } from '../../modules/loyalty/loyalty-transaction.service';
 import { DeliveryBenefitService } from '../../modules/delivery/delivery-benefit.service';
@@ -55,9 +56,8 @@ export class AdminOrdersService {
         ],
       };
     } else if (query.status) {
-      const resolved = resolveStatusInput(query.status);
+      const resolved = requireOrderStatusWhere(query.status);
       if (resolved) where['orderStatus'] = resolved;
-      else where['orderStatus'] = query.status;
     }
 
     if (query.customerId) where['customerId'] = query.customerId;

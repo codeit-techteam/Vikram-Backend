@@ -5,11 +5,9 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma } from '../../../generated/prisma/client';
-import type {
-  VehicleDocumentType,
-  VehicleStatus,
-} from '../../../generated/prisma/client';
+import { Prisma, VehicleStatus } from '../../../generated/prisma/client';
+import type { VehicleDocumentType } from '../../../generated/prisma/client';
+import { parseOptionalEnumFilter } from '../../common/utils/prisma-enum-filter';
 import { PrismaService } from '../../common/database/prisma.service';
 import { R2StorageService } from '../../storage/r2.service';
 import { MEDIA_FOLDERS } from '../../storage/media-folders';
@@ -158,7 +156,11 @@ export class VehiclesService {
     if (query.hubId) where.hubId = query.hubId;
     if (query.warehouseHubId) where.warehouseHubId = query.warehouseHubId;
     if (query.status) {
-      where.status = query.status as VehicleStatus;
+      const status = parseOptionalEnumFilter(query.status, VehicleStatus, {
+        RUNNING: VehicleStatus.OUT_FOR_DELIVERY,
+        IN_TRANSIT: VehicleStatus.OUT_FOR_DELIVERY,
+      });
+      if (status) where.status = status;
     }
     if (query.gpsEnabled !== undefined) where.gpsEnabled = query.gpsEnabled;
     if (query.driverId) where.driver = { id: query.driverId };

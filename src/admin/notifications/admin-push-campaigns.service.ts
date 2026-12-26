@@ -13,6 +13,7 @@ import {
   PushUserSegment,
 } from '../../../generated/prisma/client';
 import { PrismaService } from '../../common/database/prisma.service';
+import { parseOptionalEnumFilter } from '../../common/utils/prisma-enum-filter';
 import { AudienceResolverService } from '../../modules/push/audience-resolver.service';
 import { DeviceTokenService } from '../../modules/push/device-token.service';
 import { FcmPushService } from '../../modules/push/fcm-push.service';
@@ -194,7 +195,10 @@ export class AdminPushCampaignsService {
     const limit = query.limit ?? 20;
     const where: Prisma.PushCampaignWhereInput = {};
     if (query.status) {
-      where.status = query.status.toUpperCase() as PushCampaignStatus;
+      where.status = parseOptionalEnumFilter(
+        query.status,
+        PushCampaignStatus,
+      );
     }
 
     const [data, total] = await Promise.all([

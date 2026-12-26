@@ -11,6 +11,7 @@ import {
   SettlementType,
 } from '../../../generated/prisma/client';
 import { PrismaService } from '../../common/database/prisma.service';
+import { parseOptionalEnumFilter } from '../../common/utils/prisma-enum-filter';
 import { PaymentsService } from '../../modules/payments/payments.service';
 import { rupeesToPaise } from '../../modules/payments/razorpay.crypto';
 import type {
@@ -310,7 +311,9 @@ export class AdminFinanceService {
     const createdAt = this.getDateRange(query.fromDate, query.toDate);
 
     const where: Record<string, unknown> = {};
-    if (query.status) where['status'] = query.status;
+    if (query.status) {
+      where['status'] = parseOptionalEnumFilter(query.status, RefundStatus);
+    }
     if (query.customerId) where['customerId'] = query.customerId;
     if (createdAt) where['createdAt'] = createdAt;
 
@@ -530,7 +533,9 @@ export class AdminFinanceService {
     const createdAt = this.getDateRange(query.fromDate, query.toDate);
 
     const where: Record<string, unknown> = { type: SettlementType.HUB };
-    if (query.status) where['status'] = query.status;
+    if (query.status) {
+      where['status'] = parseOptionalEnumFilter(query.status, SettlementStatus);
+    }
     if (query.hubId) where['hubId'] = query.hubId;
     if (createdAt) where['createdAt'] = createdAt;
 
@@ -729,7 +734,9 @@ export class AdminFinanceService {
     const createdAt = this.getDateRange(query.fromDate, query.toDate);
 
     const where: Record<string, unknown> = { type: SettlementType.VENDOR };
-    if (query.status) where['status'] = query.status;
+    if (query.status) {
+      where['status'] = parseOptionalEnumFilter(query.status, SettlementStatus);
+    }
     if (query.vendorKey) where['vendorKey'] = query.vendorKey;
     if (createdAt) where['createdAt'] = createdAt;
 

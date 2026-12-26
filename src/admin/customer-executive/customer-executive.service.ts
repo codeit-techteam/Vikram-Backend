@@ -11,6 +11,7 @@ import {
   AdminRole,
   AuditAction,
   BulkEnquiryStatus,
+  CustomerStatus,
   EntityStatus,
   ExpertCallbackStatus,
   NotificationType,
@@ -19,8 +20,13 @@ import {
   PaymentStatus,
   Prisma,
   RegistrationSource,
+  SupportTicketPriority,
   SupportTicketStatus,
 } from '../../../generated/prisma/client';
+import {
+  parseOptionalEnumFilter,
+  requireOrderStatusWhere,
+} from '../../common/utils/prisma-enum-filter';
 import { PrismaService } from '../../common/database/prisma.service';
 import { RedisService } from '../../common/database/redis.service';
 import {
@@ -253,6 +259,81 @@ export class CustomerExecutiveService {
     const ids = await this.scopeCustomerIds(admin);
     if (ids === null) return {};
     return { customerId: { in: ids } };
+  }
+
+  private applyPaymentStatusFilter(
+    where: Prisma.OrderWhereInput,
+    status?: string,
+  ): void {
+    if (!status) return;
+    const normalized = status.trim().toUpperCase();
+    if (!normalized || normalized === 'ALL') return;
+
+    if (normalized === 'PARTIAL' || normalized === 'PARTIALLY_PAID') {
+      where.paymentLinks = {
+        some: { status: PaymentLinkStatus.PARTIALLY_PAID },
+      };
+      return;
+    }
+
+    if (normalized === 'EXPIRED') {
+      where.paymentStatus = {
+        notIn: [PaymentStatus.PAID, PaymentStatus.COLLECTED],
+      };
+      where.paymentLinks = { some: { status: PaymentLinkStatus.EXPIRED } };
+      return;
+    }
+
+    where.paymentStatus = parseOptionalEnumFilter(normalized, PaymentStatus);
+  }
+
+  private applyPaymentLinkStatusFilter(
+    where: Prisma.OrderWhereInput,
+    linkStatus?: string,
+  ): void {
+    if (!linkStatus) return;
+    const normalized = linkStatus.trim().toUpperCase();
+    if (!normalized || normalized === 'ALL') return;
+
+    if (normalized === 'NOT_SENT') {
+      where.NOT = {
+        paymentLinks: {
+          some: {
+            status: {
+              in: [
+                PaymentLinkStatus.SENT,
+                PaymentLinkStatus.OPENED,
+                PaymentLinkStatus.PARTIALLY_PAID,
+                PaymentLinkStatus.PAID,
+                PaymentLinkStatus.EXPIRED,
+              ],
+            },
+          },
+        },
+      };
+      return;
+    }
+
+    const parsed = parseOptionalEnumFilter(
+      normalized,
+      PaymentLinkStatus,
+      {},
+      'linkStatus',
+    );
+    if (!parsed) return;
+
+    const linkClause = { paymentLinks: { some: { status: parsed } } };
+    if (where.paymentLinks) {
+      const existing = Array.isArray(where.AND)
+        ? where.AND
+        : where.AND
+          ? [where.AND]
+          : [];
+      where.AND = [...existing, { paymentLinks: where.paymentLinks }, linkClause];
+      delete where.paymentLinks;
+      return;
+    }
+    where.paymentLinks = linkClause.paymentLinks;
   }
 
   private buildPaymentUrl(publicToken: string): string {
@@ -1005,7 +1086,7 @@ export class CustomerExecutiveService {
     };
 
     if (query.status && query.status.toUpperCase() !== 'VIP' && query.status !== 'ALL') {
-      where.status = query.status as never;
+      where.status = parseOptionalEnumFilter(query.status, CustomerStatus);
     }
     if (query.membersOnly || query.status?.toUpperCase() === 'VIP') {
       where.isMember = true;
@@ -1205,7 +1286,13 @@ export class CustomerExecutiveService {
       await this.assertCustomerAccess(query.customerId, admin);
       where.customerId = query.customerId;
     }
-    if (query.status) where.orderStatus = query.status as OrderStatus;
+    const statusFilter = requireOrderStatusWhere(
+      query.status ??
+        (query.statusGroup?.toUpperCase() === 'IN_TRANSIT'
+          ? 'IN_TRANSIT'
+          : undefined),
+    );
+    if (statusFilter) where.orderStatus = statusFilter;
     if (query.unassigned) {
       where.hubId = null;
       where.orderStatus = OrderStatus.AWAITING_HUB_ALLOCATION;
@@ -1449,11 +1536,10 @@ export class CustomerExecutiveService {
 
     const where: Prisma.OrderWhereInput = {
       deletedAt: null,
-      paymentStatus: query.status
-        ? (query.status as PaymentStatus)
-        : PaymentStatus.PENDING,
       ...(await this.buildOrderCustomerScope(admin)),
     };
+
+    this.applyPaymentStatusFilter(where, query.status);
 
     if (query.customerId) {
       await this.assertCustomerAccess(query.customerId, admin);
@@ -1467,11 +1553,7 @@ export class CustomerExecutiveService {
       }
     }
 
-    if (query.linkStatus) {
-      where.paymentLinks = {
-        some: { status: query.linkStatus as PaymentLinkStatus },
-      };
-    }
+    this.applyPaymentLinkStatusFilter(where, query.linkStatus);
 
     if (query.q?.trim()) {
       const term = query.q.trim();
@@ -1876,7 +1958,9 @@ export class CustomerExecutiveService {
       ...this.buildBulkScopeWhere(admin, customerIds),
     };
 
-    if (query.status) where.status = query.status;
+    if (query.status) {
+      where.status = parseOptionalEnumFilter(query.status, BulkEnquiryStatus);
+    }
     if (!query.status && query.statusGroup === 'quoted') {
       where.status = { in: BULK_QUOTED_PIPELINE_STATUSES };
     }
@@ -2412,8 +2496,27 @@ export class CustomerExecutiveService {
       await this.assertCustomerAccess(query.customerId, admin);
       where.customerId = query.customerId;
     }
-    if (query.status) where.status = query.status as SupportTicketStatus;
-    if (query.priority) where.priority = query.priority as never;
+    if (query.status) {
+      const ticketStatus = query.status.toUpperCase();
+      if (ticketStatus === 'ESCALATED') {
+        where.status = {
+          in: [SupportTicketStatus.ASSIGNED, SupportTicketStatus.REOPENED],
+        };
+      } else {
+        where.status = parseOptionalEnumFilter(
+          query.status,
+          SupportTicketStatus,
+        );
+      }
+    }
+    if (query.priority) {
+      where.priority = parseOptionalEnumFilter(
+        query.priority,
+        SupportTicketPriority,
+        { CRITICAL: SupportTicketPriority.URGENT },
+        'priority',
+      );
+    }
     if (query.reason) where.reason = query.reason;
     if (query.q?.trim()) {
       const term = query.q.trim();
@@ -2587,7 +2690,12 @@ export class CustomerExecutiveService {
     if (scopedCustomerIds !== null) {
       where.customerId = { in: scopedCustomerIds };
     }
-    if (query.status) where.status = query.status;
+    if (query.status) {
+      where.status = parseOptionalEnumFilter(
+        query.status,
+        ExpertCallbackStatus,
+      );
+    }
     if (query.q?.trim()) {
       const term = query.q.trim();
       where.OR = [

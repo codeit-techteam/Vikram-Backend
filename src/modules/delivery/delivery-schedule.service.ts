@@ -9,6 +9,7 @@ import {
   Prisma,
 } from '../../../generated/prisma/client';
 import { PrismaService } from '../../common/database/prisma.service';
+import { requireOrderStatusWhere } from '../../common/utils/prisma-enum-filter';
 import { decimalToNumber } from '../../common/shopping/pricing.util';
 import { NotificationService } from '../notification/notification.service';
 import { DeliveryOperatingConfigService } from './delivery-operating-config.service';
@@ -65,7 +66,8 @@ export class DeliveryScheduleService {
       where.deliveryVehicleType = query.vehicleType as never;
     }
     if (query.status) {
-      where.orderStatus = query.status as OrderStatus;
+      const resolved = requireOrderStatusWhere(query.status);
+      if (resolved) where.orderStatus = resolved;
     }
     if (query.search?.trim()) {
       const q = query.search.trim();

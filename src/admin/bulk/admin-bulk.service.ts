@@ -15,6 +15,7 @@ import {
   Prisma,
 } from '../../../generated/prisma/client';
 import { PrismaService } from '../../common/database/prisma.service';
+import { parseOptionalEnumFilter } from '../../common/utils/prisma-enum-filter';
 import { formatOrderNumber } from '../../common/shopping/pricing.util';
 import { NotificationService } from '../../modules/notification/notification.service';
 import { BulkNotificationService } from '../../modules/bulk/notifications/bulk-notification.service';
@@ -1004,7 +1005,9 @@ export class AdminBulkService {
   private buildListWhere(query: BulkQueryDto): Prisma.BulkEnquiryWhereInput {
     const where: Prisma.BulkEnquiryWhereInput = {};
 
-    if (query.status) where.status = query.status;
+    if (query.status) {
+      where.status = parseOptionalEnumFilter(query.status, BulkEnquiryStatus);
+    }
     if (!query.status && query.statusGroup === 'quoted') {
       where.status = { in: BULK_QUOTED_PIPELINE_STATUSES };
     }
