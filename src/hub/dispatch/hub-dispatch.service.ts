@@ -7,8 +7,8 @@ import {
 } from '@nestjs/common';
 import {
   HubOperationStatus,
+  Prisma,
   type OrderStatus,
-  type Prisma,
 } from '../../../generated/prisma/client';
 import { PrismaService } from '../../common/database/prisma.service';
 import { parseOptionalEnumFilter } from '../../common/utils/prisma-enum-filter';
@@ -31,39 +31,11 @@ import type {
 } from '../dto/hub.dto';
 import { HubOrdersService } from '../orders/hub-orders.service';
 import { PENDING_DISPATCH_STATUSES } from '../constants/hub.constants';
-
-/** Estimate order weight in tons from line items (kg → tons, ton/t as-is). */
-function estimateOrderWeightTons(
-  items: Array<{ quantity: number; unit: string }>,
-): number | null {
-  if (!items?.length) return null;
-  let tons = 0;
-  let hasWeight = false;
-  for (const item of items) {
-    const unit = (item.unit || '').toLowerCase().trim();
-    const qty = Number(item.quantity) || 0;
-    if (
-      unit === 'kg' ||
-      unit === 'kgs' ||
-      unit === 'kilogram' ||
-      unit === 'kilograms'
-    ) {
-      tons += qty / 1000;
-      hasWeight = true;
-    } else if (
-      unit === 't' ||
-      unit === 'ton' ||
-      unit === 'tons' ||
-      unit === 'tonne' ||
-      unit === 'tonnes' ||
-      unit === 'mt'
-    ) {
-      tons += qty;
-      hasWeight = true;
-    }
-  }
-  return hasWeight ? tons : null;
-}
+import {
+  estimateDispatchWeightTons,
+  isDriverLicenseExpired,
+  paymentBlocksDispatch,
+} from './hub-dispatch.rules';
 
 const ACTIVE_ORDER_STATUSES: OrderStatus[] = [
   'DRIVER_ASSIGNED',
@@ -76,15 +48,22 @@ function pendingDispatchWhere(hubId: string): Prisma.OrderWhereInput {
     hubId,
     deletedAt: null,
     orderStatus: { in: PENDING_DISPATCH_STATUSES },
+    paymentStatus: { notIn: ['FAILED', 'REFUNDED', 'CANCELLED'] },
     OR: [
       { dispatch: null },
       { dispatch: { status: { in: ['PENDING', 'CANCELLED'] } } },
     ],
-    NOT: {
-      orderStatus: {
-        in: ['OUT_FOR_DELIVERY', 'DISPATCHED', 'DELIVERED', 'CANCELLED'],
+    NOT: [
+      {
+        orderStatus: {
+          in: ['OUT_FOR_DELIVERY', 'DISPATCHED', 'DELIVERED', 'CANCELLED'],
+        },
       },
-    },
+      {
+        paymentMethod: 'RAZORPAY',
+        paymentStatus: { notIn: ['PAID', 'AUTHORIZED', 'COLLECTED'] },
+      },
+    ],
   };
 }
 
@@ -149,10 +128,7 @@ export class HubDispatchService {
 
     const where: Prisma.HubDispatchWhereInput = { hubId };
     if (query.status) {
-      const status = parseOptionalEnumFilter(
-        query.status,
-        HubOperationStatus,
-      );
+      const status = parseOptionalEnumFilter(query.status, HubOperationStatus);
       if (status) where.status = status;
     }
 
@@ -777,316 +753,517 @@ export class HubDispatchService {
     if (!isUuid(dto.driverId) || !isUuid(dto.vehicleId)) {
       throw new BadRequestException('driverId and vehicleId must be valid ids');
     }
+    if (!dto.orderId) {
+      throw new BadRequestException('orderId is required');
+    }
 
-    const result = await this.prisma.$transaction(async (tx) => {
-      const order = await tx.order.findFirst({
-        where: {
-          hubId,
-          deletedAt: null,
-          ...(isUuid(dto.orderId)
-            ? { id: dto.orderId }
-            : { orderNumber: dto.orderId }),
-        },
-        include: {
-          customer: { select: { id: true, fullName: true, phone: true } },
-          items: true,
-          dispatch: true,
-        },
-      });
-      if (!order) throw new NotFoundException('Order not found for this hub');
-
-      const status = order.orderStatus;
-      if (
-        status === 'OUT_FOR_DELIVERY' ||
-        status === 'DISPATCHED' ||
-        status === 'DELIVERED' ||
-        status === 'CANCELLED'
-      ) {
-        throw new ConflictException(`Order already ${status}`);
-      }
-      if (!PENDING_DISPATCH_STATUSES.includes(status)) {
-        throw new BadRequestException(
-          `Order status ${status} is not ready for dispatch planning`,
-        );
-      }
-      if (order.dispatch && order.dispatch.status === 'IN_PROGRESS') {
-        throw new ConflictException('Order already has an active dispatch');
-      }
-
-      const driver = await tx.driver.findFirst({
-        where: {
-          id: dto.driverId,
-          hubId,
-          isActive: true,
-          deletedAt: null,
-        },
-      });
-      if (!driver)
-        throw new BadRequestException('Driver not found at this hub');
-      if (driver.availability !== 'AVAILABLE') {
-        throw new ConflictException('Driver is not available');
-      }
-
-      const vehicle = await tx.vehicle.findFirst({
-        where: {
-          id: dto.vehicleId,
-          hubId,
-          isActive: true,
-          deletedAt: null,
-        },
-      });
-      if (!vehicle)
-        throw new BadRequestException('Vehicle not found at this hub');
-      if (vehicle.status !== 'AVAILABLE') {
-        throw new ConflictException(
-          vehicle.status === 'OUT_FOR_DELIVERY'
-            ? 'Vehicle is currently out for delivery.'
-            : 'Vehicle is not available.',
-        );
-      }
-
-      const compliance = evaluateVehicleCompliance(vehicle);
-      if (!compliance.isCompliant) {
-        throw new ConflictException(compliance.blockReasons[0]);
-      }
-
-      const orderWeightTons = estimateOrderWeightTons(order.items ?? []);
-      if (orderWeightTons != null && orderWeightTons > 0) {
-        const capacity = Number(vehicle.capacity ?? 0);
-        if (capacity > 0 && orderWeightTons > capacity) {
-          throw new BadRequestException(
-            'Vehicle capacity is insufficient for this order.',
-          );
-        }
-      }
-
-      const activeDriverDispatch = await tx.hubDispatch.findFirst({
-        where: {
-          driverId: dto.driverId,
-          status: { in: ['PENDING', 'IN_PROGRESS'] },
-          NOT: { orderId: order.id },
-        },
-      });
-      if (activeDriverDispatch) {
-        throw new ConflictException('Driver already has an active dispatch');
-      }
-
-      const activeVehicleDispatch = await tx.hubDispatch.findFirst({
-        where: {
-          vehicleId: dto.vehicleId,
-          status: { in: ['PENDING', 'IN_PROGRESS'] },
-          NOT: { orderId: order.id },
-        },
-      });
-      if (activeVehicleDispatch) {
-        throw new ConflictException('Vehicle already has an active dispatch');
-      }
-
-      const now = new Date();
-      let estimatedEtaAt: Date | null = null;
-      if (dto.estimatedEta) {
-        const parsed = new Date(dto.estimatedEta);
-        if (!Number.isNaN(parsed.getTime())) estimatedEtaAt = parsed;
-      }
-      if (!estimatedEtaAt && dto.deliverySlot) {
-        // Parse "02:30 PM" relative to today
-        const match = dto.deliverySlot.match(/(\d{1,2}):(\d{2})\s*(AM|PM)/i);
-        if (match) {
-          let h = parseInt(match[1], 10);
-          const m = parseInt(match[2], 10);
-          const period = match[3].toUpperCase();
-          if (period === 'PM' && h < 12) h += 12;
-          if (period === 'AM' && h === 12) h = 0;
-          estimatedEtaAt = new Date(now);
-          estimatedEtaAt.setHours(h, m, 0, 0);
-          // Add travel buffer
-          estimatedEtaAt = new Date(estimatedEtaAt.getTime() + 45 * 60_000);
-        }
-      }
-      if (!estimatedEtaAt) {
-        estimatedEtaAt = new Date(now.getTime() + 45 * 60_000);
-      }
-
-      const dispatchNo = generateDispatchNo();
-      const trackingNo = generateTrackingNo();
-
-      const dispatch = await tx.hubDispatch.upsert({
-        where: { orderId: order.id },
-        update: {
-          driverId: dto.driverId,
-          vehicleId: dto.vehicleId,
-          remarks: dto.remarks,
-          status: 'IN_PROGRESS',
-          dispatchedAt: now,
-          deliverySlot: dto.deliverySlot ?? null,
-          estimatedEtaAt,
-          trackingNo,
-          dispatchNo: order.dispatch?.dispatchNo ?? dispatchNo,
-        },
-        create: {
-          orderId: order.id,
-          hubId,
-          dispatchNo,
-          trackingNo,
-          driverId: dto.driverId,
-          vehicleId: dto.vehicleId,
-          remarks: dto.remarks,
-          status: 'IN_PROGRESS',
-          dispatchedAt: now,
-          deliverySlot: dto.deliverySlot ?? null,
-          estimatedEtaAt,
-        },
-        include: { driver: true, vehicle: true },
-      });
-
-      await tx.driver.update({
-        where: { id: dto.driverId },
-        data: {
-          availability: 'ON_DELIVERY',
-          vehicleId: dto.vehicleId,
-        },
-      });
-
-      await tx.vehicle.update({
-        where: { id: dto.vehicleId },
-        data: {
-          status: 'OUT_FOR_DELIVERY',
-          currentOrderId: order.id,
-          currentDispatchId: dispatch.id,
-        },
-      });
-
-      await tx.vehicleStatusHistory.create({
-        data: {
-          vehicleId: dto.vehicleId,
-          fromStatus: vehicle.status,
-          toStatus: 'OUT_FOR_DELIVERY',
-          changedBy: updatedBy,
-          reason: `Dispatched ${dispatch.dispatchNo}`,
-          orderId: order.id,
-          dispatchId: dispatch.id,
-        },
-      });
-
-      const updatedOrder = await tx.order.update({
-        where: { id: order.id },
-        data: {
-          orderStatus: 'OUT_FOR_DELIVERY',
-          assignedDriverId: dto.driverId,
-          assignedVehicleId: dto.vehicleId,
-          expectedDeliveryAt: estimatedEtaAt,
-          dispatchedAt: now,
-        },
-      });
-
-      const timelineRows: Array<{
-        orderId: string;
-        status: OrderStatus;
-        updatedBy: string;
-        updatedByRole: string;
-        message: string;
-        remarks: string;
-      }> = [];
-      if (status === 'ACCEPTED_BY_HUB' || status === 'PROCESSING') {
-        timelineRows.push(
-          {
-            orderId: order.id,
-            status: 'PICKING',
-            updatedBy,
-            updatedByRole: 'HUB_MANAGER',
-            message: 'Picking completed during dispatch planning',
-            remarks: 'Synced from Dispatch Planning',
-          },
-          {
-            orderId: order.id,
-            status: 'PACKED',
-            updatedBy,
-            updatedByRole: 'HUB_MANAGER',
-            message: 'Packed during dispatch planning',
-            remarks: 'Synced from Dispatch Planning',
-          },
-        );
-      } else if (status === 'PICKING') {
-        timelineRows.push({
-          orderId: order.id,
-          status: 'PACKED',
-          updatedBy,
-          updatedByRole: 'HUB_MANAGER',
-          message: 'Packed during dispatch planning',
-          remarks: 'Synced from Dispatch Planning',
-        });
-      }
-      timelineRows.push(
-        {
-          orderId: order.id,
-          status: 'DRIVER_ASSIGNED',
-          updatedBy,
-          updatedByRole: 'HUB_MANAGER',
-          message: `Driver Assigned: ${driver.name}`,
-          remarks: `Driver Assigned: ${driver.name}`,
-        },
-        {
-          orderId: order.id,
-          status: 'OUT_FOR_DELIVERY',
-          updatedBy,
-          updatedByRole: 'HUB_MANAGER',
-          message: `Dispatched — ${dispatch.dispatchNo}`,
-          remarks: dto.remarks ?? `Vehicle ${vehicle.registration}`,
-        },
-      );
-
-      await tx.orderTimeline.createMany({ data: timelineRows });
-
-      await tx.hubNotification.create({
-        data: {
-          hubId,
-          type: 'DISPATCH',
-          title: 'Dispatch Successful',
-          body: `${dispatch.dispatchNo} created for ${order.orderNumber}`,
-          actionRoute: `/dispatch/${dispatch.dispatchNo}`,
-        },
-      });
-
-      // Soft audit via timeline; admin AuditLog is admin-scoped
-      this.logger.log(
-        `Dispatch planned dispatchNo=${dispatch.dispatchNo} order=${order.orderNumber} driver=${driver.name} vehicle=${vehicle.registration}`,
-      );
-
-      return {
-        dispatch,
-        order: updatedOrder,
-        driver,
-        vehicle,
-        customer: order.customer,
+    let result: {
+      dispatch: { id: string; dispatchNo: string };
+      order: {
+        id: string;
+        orderNumber: string;
+        orderStatus: OrderStatus;
+        customerId: string;
+        updatedAt: Date;
+        expectedDeliveryAt: Date | null;
       };
-    });
+      driver: { id: string; name: string; phone: string };
+      vehicle: { id: string; registration: string };
+      idempotent: boolean;
+    };
 
-    this.orderEvents.emitOrderUpdated({
-      orderId: result.order.id,
-      orderNumber: result.order.orderNumber,
-      status: result.order.orderStatus,
-      statusLabel: getOrderStatusLabel(result.order.orderStatus),
-      customerId: result.order.customerId,
-      hubId,
-      driverId: result.driver.id,
-      updatedAt: result.order.updatedAt.toISOString(),
-      trackingStatus: 'OUT_FOR_DELIVERY',
-      driver: {
-        id: result.driver.id,
-        name: result.driver.name,
-        phone: result.driver.phone,
-      },
-      vehicle: {
-        id: result.vehicle.id,
-        registration: result.vehicle.registration,
-      },
-      eta: result.order.expectedDeliveryAt?.toISOString() ?? null,
-      expectedDeliveryAt:
-        result.order.expectedDeliveryAt?.toISOString() ?? null,
-    });
+    try {
+      result = await this.prisma.$transaction(
+        async (tx) => {
+          const order = await tx.order.findFirst({
+            where: {
+              hubId,
+              deletedAt: null,
+              ...(isUuid(dto.orderId)
+                ? { id: dto.orderId }
+                : { orderNumber: dto.orderId }),
+            },
+            include: {
+              customer: { select: { id: true, fullName: true, phone: true } },
+              items: true,
+              dispatch: true,
+            },
+          });
+          if (!order)
+            throw new NotFoundException('Order not found for this hub');
 
-    const detail = await this.getById(hubId, result.dispatch.id);
-    return detail;
+          await tx.$executeRaw`SELECT id FROM orders WHERE id = ${order.id}::uuid FOR UPDATE`;
+          await tx.$executeRaw`SELECT id FROM drivers WHERE id = ${dto.driverId}::uuid FOR UPDATE`;
+          await tx.$executeRaw`SELECT id FROM vehicles WHERE id = ${dto.vehicleId}::uuid FOR UPDATE`;
+
+          const lockedOrder = await tx.order.findFirst({
+            where: { id: order.id, hubId, deletedAt: null },
+            include: {
+              customer: { select: { id: true, fullName: true, phone: true } },
+              items: true,
+              dispatch: true,
+            },
+          });
+          if (!lockedOrder) {
+            throw new NotFoundException('Order not found for this hub');
+          }
+
+          const existingDispatch = lockedOrder.dispatch;
+          if (
+            existingDispatch &&
+            (existingDispatch.status === 'IN_PROGRESS' ||
+              existingDispatch.status === 'COMPLETED')
+          ) {
+            const sameAssignment =
+              existingDispatch.driverId === dto.driverId &&
+              existingDispatch.vehicleId === dto.vehicleId;
+            if (existingDispatch.status === 'IN_PROGRESS' && sameAssignment) {
+              const driver = await tx.driver.findFirst({
+                where: { id: dto.driverId },
+              });
+              const vehicle = await tx.vehicle.findFirst({
+                where: { id: dto.vehicleId },
+              });
+              if (!driver || !vehicle) {
+                throw new ConflictException(
+                  'Order already has an active dispatch',
+                );
+              }
+              return {
+                dispatch: existingDispatch,
+                order: lockedOrder,
+                driver,
+                vehicle,
+                idempotent: true,
+              };
+            }
+            throw new ConflictException(
+              existingDispatch.status === 'COMPLETED'
+                ? 'Order already delivered'
+                : 'Order already has an active dispatch',
+            );
+          }
+
+          const status = lockedOrder.orderStatus;
+          if (status === 'CANCELLED') {
+            throw new ConflictException(
+              'Cancelled orders cannot be dispatched',
+            );
+          }
+          if (
+            status === 'OUT_FOR_DELIVERY' ||
+            status === 'DISPATCHED' ||
+            status === 'DELIVERED'
+          ) {
+            throw new ConflictException(`Order already ${status}`);
+          }
+          if (!PENDING_DISPATCH_STATUSES.includes(status)) {
+            throw new BadRequestException(
+              `Order status ${status} is not ready for dispatch planning`,
+            );
+          }
+
+          const paymentBlock = paymentBlocksDispatch(
+            lockedOrder.paymentMethod,
+            lockedOrder.paymentStatus,
+          );
+          if (paymentBlock) {
+            throw new ConflictException(paymentBlock);
+          }
+          if (!lockedOrder.addressId && !lockedOrder.deliveryAddress) {
+            throw new BadRequestException(
+              'Order delivery address is required before dispatch',
+            );
+          }
+
+          const driver = await tx.driver.findFirst({
+            where: {
+              id: dto.driverId,
+              hubId,
+              isActive: true,
+              deletedAt: null,
+            },
+          });
+          if (!driver)
+            throw new NotFoundException('Driver not found at this hub');
+          if (driver.onLeave || driver.availability === 'ON_LEAVE') {
+            throw new ConflictException('Driver is currently on leave');
+          }
+          if (isDriverLicenseExpired(driver.licenseExpiry)) {
+            throw new ConflictException(
+              'Driver cannot be dispatched because the licence has expired',
+            );
+          }
+          if (driver.availability !== 'AVAILABLE') {
+            throw new ConflictException('Driver is not available');
+          }
+
+          const vehicle = await tx.vehicle.findFirst({
+            where: {
+              id: dto.vehicleId,
+              hubId,
+              isActive: true,
+              deletedAt: null,
+            },
+          });
+          if (!vehicle)
+            throw new NotFoundException('Vehicle not found at this hub');
+          if (vehicle.status !== 'AVAILABLE') {
+            throw new ConflictException(
+              vehicle.status === 'OUT_FOR_DELIVERY'
+                ? 'Vehicle is currently out for delivery.'
+                : vehicle.status === 'MAINTENANCE'
+                  ? 'Vehicle is currently in maintenance.'
+                  : 'Vehicle is not available.',
+            );
+          }
+
+          const compliance = evaluateVehicleCompliance(vehicle);
+          if (!compliance.isCompliant) {
+            throw new ConflictException(compliance.blockReasons[0]);
+          }
+
+          const orderWeightTons = estimateDispatchWeightTons({
+            items: lockedOrder.items ?? [],
+            deliveryTotalWeightKg: lockedOrder.deliveryTotalWeightKg,
+          });
+          if (orderWeightTons != null && orderWeightTons > 0) {
+            const capacity = Number(vehicle.capacity ?? 0);
+            const payloadTons = vehicle.payloadKg
+              ? Number(vehicle.payloadKg) / 1000
+              : 0;
+            const limit = capacity > 0 ? capacity : payloadTons;
+            if (limit > 0 && orderWeightTons > limit) {
+              throw new BadRequestException(
+                'Vehicle capacity is insufficient for this order.',
+              );
+            }
+          }
+
+          const activeDriverDispatch = await tx.hubDispatch.findFirst({
+            where: {
+              driverId: dto.driverId,
+              status: { in: ['PENDING', 'IN_PROGRESS'] },
+              NOT: { orderId: lockedOrder.id },
+            },
+          });
+          if (activeDriverDispatch) {
+            throw new ConflictException(
+              'Driver already has an active dispatch',
+            );
+          }
+
+          const activeVehicleDispatch = await tx.hubDispatch.findFirst({
+            where: {
+              vehicleId: dto.vehicleId,
+              status: { in: ['PENDING', 'IN_PROGRESS'] },
+              NOT: { orderId: lockedOrder.id },
+            },
+          });
+          if (activeVehicleDispatch) {
+            throw new ConflictException(
+              'Vehicle already has an active dispatch',
+            );
+          }
+
+          const occupant = await tx.driver.findFirst({
+            where: {
+              vehicleId: dto.vehicleId,
+              deletedAt: null,
+              NOT: { id: dto.driverId },
+            },
+          });
+          if (occupant) {
+            const occupantBusy =
+              occupant.availability !== 'AVAILABLE' ||
+              Boolean(
+                await tx.hubDispatch.findFirst({
+                  where: {
+                    driverId: occupant.id,
+                    status: { in: ['PENDING', 'IN_PROGRESS'] },
+                  },
+                }),
+              );
+            if (occupantBusy) {
+              throw new ConflictException(
+                `Vehicle ${vehicle.registration} is assigned to ${occupant.name}, who is currently on delivery`,
+              );
+            }
+            await tx.driver.update({
+              where: { id: occupant.id },
+              data: { vehicleId: null },
+            });
+          }
+
+          if (driver.vehicleId && driver.vehicleId !== dto.vehicleId) {
+            await tx.driver.update({
+              where: { id: driver.id },
+              data: { vehicleId: null },
+            });
+          }
+
+          const now = new Date();
+          let estimatedEtaAt: Date | null = null;
+          if (dto.estimatedEta) {
+            const parsed = new Date(dto.estimatedEta);
+            if (!Number.isNaN(parsed.getTime())) estimatedEtaAt = parsed;
+          }
+          if (!estimatedEtaAt && dto.deliverySlot) {
+            const match = dto.deliverySlot.match(
+              /(\d{1,2}):(\d{2})\s*(AM|PM)/i,
+            );
+            if (match) {
+              let h = parseInt(match[1], 10);
+              const m = parseInt(match[2], 10);
+              const period = match[3].toUpperCase();
+              if (period === 'PM' && h < 12) h += 12;
+              if (period === 'AM' && h === 12) h = 0;
+              estimatedEtaAt = new Date(now);
+              estimatedEtaAt.setHours(h, m, 0, 0);
+              estimatedEtaAt = new Date(estimatedEtaAt.getTime() + 45 * 60_000);
+            }
+          }
+          if (!estimatedEtaAt) {
+            estimatedEtaAt = new Date(now.getTime() + 45 * 60_000);
+          }
+
+          const dispatchNo =
+            lockedOrder.dispatch?.dispatchNo ??
+            (await this.allocateDispatchNo(tx));
+          const trackingNo =
+            lockedOrder.dispatch?.trackingNo ?? generateTrackingNo();
+
+          const dispatch = await tx.hubDispatch.upsert({
+            where: { orderId: lockedOrder.id },
+            update: {
+              driverId: dto.driverId,
+              vehicleId: dto.vehicleId,
+              remarks: dto.remarks,
+              status: 'IN_PROGRESS',
+              dispatchedAt: now,
+              deliverySlot: dto.deliverySlot ?? null,
+              estimatedEtaAt,
+              trackingNo,
+              dispatchNo,
+            },
+            create: {
+              orderId: lockedOrder.id,
+              hubId,
+              dispatchNo,
+              trackingNo,
+              driverId: dto.driverId,
+              vehicleId: dto.vehicleId,
+              remarks: dto.remarks,
+              status: 'IN_PROGRESS',
+              dispatchedAt: now,
+              deliverySlot: dto.deliverySlot ?? null,
+              estimatedEtaAt,
+            },
+            include: { driver: true, vehicle: true },
+          });
+
+          await tx.driver.update({
+            where: { id: dto.driverId },
+            data: {
+              availability: 'ON_DELIVERY',
+              vehicleId: dto.vehicleId,
+            },
+          });
+
+          await tx.vehicle.update({
+            where: { id: dto.vehicleId },
+            data: {
+              status: 'OUT_FOR_DELIVERY',
+              currentOrderId: lockedOrder.id,
+              currentDispatchId: dispatch.id,
+            },
+          });
+
+          await tx.vehicleStatusHistory.create({
+            data: {
+              vehicleId: dto.vehicleId,
+              fromStatus: vehicle.status,
+              toStatus: 'OUT_FOR_DELIVERY',
+              changedBy: updatedBy,
+              reason: `Dispatched ${dispatch.dispatchNo}`,
+              orderId: lockedOrder.id,
+              dispatchId: dispatch.id,
+            },
+          });
+
+          const updatedOrder = await tx.order.update({
+            where: { id: lockedOrder.id },
+            data: {
+              orderStatus: 'OUT_FOR_DELIVERY',
+              assignedDriverId: dto.driverId,
+              assignedVehicleId: dto.vehicleId,
+              expectedDeliveryAt: estimatedEtaAt,
+              dispatchedAt: now,
+            },
+          });
+
+          const timelineRows: Array<{
+            orderId: string;
+            status: OrderStatus;
+            updatedBy: string;
+            updatedByRole: string;
+            message: string;
+            remarks: string;
+          }> = [];
+          if (status === 'ACCEPTED_BY_HUB' || status === 'PROCESSING') {
+            timelineRows.push(
+              {
+                orderId: lockedOrder.id,
+                status: 'PICKING',
+                updatedBy,
+                updatedByRole: 'HUB_MANAGER',
+                message: 'Picking completed during dispatch planning',
+                remarks: 'Synced from Dispatch Planning',
+              },
+              {
+                orderId: lockedOrder.id,
+                status: 'PACKED',
+                updatedBy,
+                updatedByRole: 'HUB_MANAGER',
+                message: 'Packed during dispatch planning',
+                remarks: 'Synced from Dispatch Planning',
+              },
+            );
+          } else if (status === 'PICKING') {
+            timelineRows.push({
+              orderId: lockedOrder.id,
+              status: 'PACKED',
+              updatedBy,
+              updatedByRole: 'HUB_MANAGER',
+              message: 'Packed during dispatch planning',
+              remarks: 'Synced from Dispatch Planning',
+            });
+          }
+          timelineRows.push(
+            {
+              orderId: lockedOrder.id,
+              status: 'DRIVER_ASSIGNED',
+              updatedBy,
+              updatedByRole: 'HUB_MANAGER',
+              message: `Driver Assigned: ${driver.name}`,
+              remarks: `Driver Assigned: ${driver.name}`,
+            },
+            {
+              orderId: lockedOrder.id,
+              status: 'OUT_FOR_DELIVERY',
+              updatedBy,
+              updatedByRole: 'HUB_MANAGER',
+              message: `Dispatched — ${dispatch.dispatchNo}`,
+              remarks: dto.remarks ?? `Vehicle ${vehicle.registration}`,
+            },
+          );
+
+          await tx.orderTimeline.createMany({ data: timelineRows });
+
+          await tx.hubNotification.create({
+            data: {
+              hubId,
+              type: 'DISPATCH',
+              title: 'Dispatch Successful',
+              body: `${dispatch.dispatchNo} created for ${lockedOrder.orderNumber}`,
+              actionRoute: `/dispatch/${dispatch.id}`,
+            },
+          });
+
+          await tx.auditLog.create({
+            data: {
+              action: 'ASSIGN',
+              resource: 'HubDispatch',
+              resourceId: dispatch.id,
+              newValue: {
+                dispatchNo: dispatch.dispatchNo,
+                orderId: lockedOrder.id,
+                orderNumber: lockedOrder.orderNumber,
+                hubId,
+                vehicleId: dto.vehicleId,
+                driverId: dto.driverId,
+                deliverySlot: dto.deliverySlot ?? null,
+                createdBy: updatedBy,
+                status: 'IN_PROGRESS',
+              },
+            },
+          });
+
+          this.logger.log(
+            `Dispatch planned dispatchNo=${dispatch.dispatchNo} order=${lockedOrder.orderNumber} driver=${driver.name} vehicle=${vehicle.registration} by=${updatedBy}`,
+          );
+
+          return {
+            dispatch,
+            order: updatedOrder,
+            driver,
+            vehicle,
+            idempotent: false,
+          };
+        },
+        { maxWait: 5000, timeout: 15000 },
+      );
+    } catch (error) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        throw new ConflictException(
+          'Vehicle, driver or order is no longer available.',
+        );
+      }
+      throw error;
+    }
+
+    if (!result.idempotent) {
+      this.orderEvents.emitOrderUpdated({
+        orderId: result.order.id,
+        orderNumber: result.order.orderNumber,
+        status: result.order.orderStatus,
+        statusLabel: getOrderStatusLabel(result.order.orderStatus),
+        customerId: result.order.customerId,
+        hubId,
+        driverId: result.driver.id,
+        updatedAt: result.order.updatedAt.toISOString(),
+        trackingStatus: 'OUT_FOR_DELIVERY',
+        driver: {
+          id: result.driver.id,
+          name: result.driver.name,
+          phone: result.driver.phone,
+        },
+        vehicle: {
+          id: result.vehicle.id,
+          registration: result.vehicle.registration,
+        },
+        eta: result.order.expectedDeliveryAt?.toISOString() ?? null,
+        expectedDeliveryAt:
+          result.order.expectedDeliveryAt?.toISOString() ?? null,
+      });
+    }
+
+    try {
+      return await this.getById(hubId, result.dispatch.id);
+    } catch (error) {
+      this.logger.error(
+        `Dispatch ${result.dispatch.dispatchNo} created but detail lookup failed`,
+        error instanceof Error ? error.stack : String(error),
+      );
+      return result.dispatch;
+    }
+  }
+
+  private async allocateDispatchNo(
+    tx: Prisma.TransactionClient,
+  ): Promise<string> {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const dispatchNo = generateDispatchNo();
+      const existing = await tx.hubDispatch.findUnique({
+        where: { dispatchNo },
+        select: { id: true },
+      });
+      if (!existing) return dispatchNo;
+    }
+    return `DSP-${Date.now().toString().slice(-8)}${Math.floor(Math.random() * 90 + 10)}`;
   }
 
   /** Legacy create — delegates to planAndDispatch when driver+vehicle provided. */

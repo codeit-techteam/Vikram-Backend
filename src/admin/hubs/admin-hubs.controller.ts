@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Headers,
   Param,
   Patch,
   Post,
@@ -102,9 +103,26 @@ export class AdminHubsController {
   async provision(
     @Body() dto: ProvisionHubDto,
     @CurrentAdmin() admin: AuthenticatedAdmin,
+    @Headers('idempotency-key') idempotencyHeader?: string,
+    @Headers('x-request-id') requestId?: string,
   ) {
-    const data = await this.hubsService.provision(dto, admin.id, admin.email);
+    const data = await this.hubsService.provision(dto, admin.id, admin.email, {
+      idempotencyKey: dto.idempotencyKey || idempotencyHeader,
+      requestId,
+    });
     return { success: true, message: 'Hub provisioned', data };
+  }
+
+  @Get('provision/:operationId')
+  @AdminRoles(...ROLE_GROUPS.SUPER_ADMIN_ONLY)
+  @ApiOperation({
+    summary: 'Get hub provisioning operation status',
+    description:
+      'Returns the durable status of a hub creation operation for timeout recovery.',
+  })
+  async getProvisionStatus(@Param('operationId') operationId: string) {
+    const data = await this.hubsService.getProvisionStatus(operationId);
+    return { success: true, message: 'Hub provision status fetched', data };
   }
 
   @Get('inventory')

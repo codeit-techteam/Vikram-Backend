@@ -172,4 +172,15 @@ describe('postgres-url', () => {
     );
     expect(isDatabaseInfrastructureError(error)).toBe(true);
   });
+
+  it('does not treat Prisma unique constraint failures as database outages', () => {
+    const error = Object.assign(
+      new Error('Unique constraint failed on the fields: (`vehicle_id`)'),
+      { code: 'P2002' },
+    );
+    expect(classifyDatabaseError(error).category).toBe('DATABASE_QUERY_FAILED');
+    expect(classifyDatabaseError(error).pgCode).toBeUndefined();
+    expect(isDatabaseInfrastructureError(error)).toBe(false);
+  });
 });
+

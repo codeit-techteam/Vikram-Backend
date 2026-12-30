@@ -181,7 +181,9 @@ export function resolveCaCertificate(
 }
 
 /** Returns PEM CA text, or undefined when missing/invalid/unresolved. */
-export function normalizeCaCertificate(raw: string | undefined): string | undefined {
+export function normalizeCaCertificate(
+  raw: string | undefined,
+): string | undefined {
   if (!raw?.trim()) {
     return undefined;
   }
@@ -364,9 +366,15 @@ export function classifyDatabaseError(error: unknown): DatabaseErrorDiagnostic {
     cause?: { code?: string; syscall?: string; message?: string };
   };
   const prismaCode = typeof err?.code === 'string' ? err.code : undefined;
+  // Postgres SQLSTATE values are 5 chars and start with a digit/class letter pair
+  // such as 23505. Prisma codes like P2002 must never be treated as SQLSTATE.
+  const sqlStatePattern = /^[0-9][0-9A-Z]{4}$/;
   const pgCode =
-    err?.cause?.code ||
-    (typeof err?.code === 'string' && /^[0-9A-Z]{5}$/.test(err.code)
+    (typeof err?.cause?.code === 'string' &&
+    sqlStatePattern.test(err.cause.code)
+      ? err.cause.code
+      : undefined) ||
+    (typeof err?.code === 'string' && sqlStatePattern.test(err.code)
       ? err.code
       : undefined);
   const reason = redactSecrets(
@@ -420,6 +428,15 @@ export function classifyDatabaseError(error: unknown): DatabaseErrorDiagnostic {
   if (/too many connections|53300/i.test(combined)) {
     return {
       category: 'DATABASE_POOL_EXHAUSTED',
+      prismaCode,
+      pgCode,
+      reason,
+    };
+  }
+
+  if (prismaCode?.startsWith('P') || pgCode) {
+    return {
+      category: 'DATABASE_QUERY_FAILED',
       prismaCode,
       pgCode,
       reason,

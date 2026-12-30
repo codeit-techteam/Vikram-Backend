@@ -38,12 +38,37 @@ export class AllExceptionsFilter implements ExceptionFilter {
       if (exception instanceof Prisma.PrismaClientValidationError) {
         status = HttpStatus.BAD_REQUEST;
         exceptionResponse = 'Invalid filter or request value';
-      } else if (
-        exception instanceof Prisma.PrismaClientKnownRequestError &&
-        (exception.code === 'P2023' || exception.code === 'P2007')
-      ) {
-        status = HttpStatus.BAD_REQUEST;
-        exceptionResponse = 'Invalid identifier or request value';
+      } else if (exception instanceof Prisma.PrismaClientKnownRequestError) {
+        if (exception.code === 'P2023' || exception.code === 'P2007') {
+          status = HttpStatus.BAD_REQUEST;
+          exceptionResponse = 'Invalid identifier or request value';
+        } else if (exception.code === 'P2002') {
+          status = HttpStatus.CONFLICT;
+          exceptionResponse =
+            'Vehicle, driver or order is no longer available.';
+        } else if (exception.code === 'P2003' || exception.code === 'P2014') {
+          status = HttpStatus.BAD_REQUEST;
+          exceptionResponse = 'Related dispatch record is missing or invalid';
+        } else if (exception.code === 'P2025') {
+          status = HttpStatus.NOT_FOUND;
+          exceptionResponse = 'Selected order or vehicle was not found.';
+        } else if (exception.code === 'P2028') {
+          status = HttpStatus.SERVICE_UNAVAILABLE;
+          exceptionResponse =
+            'Dispatch could not be completed because the database timed out.';
+        } else if (isDatabaseInfrastructureError(exception)) {
+          const diagnostic = classifyDatabaseError(exception);
+          status = HttpStatus.SERVICE_UNAVAILABLE;
+          exceptionResponse =
+            'Database temporarily unavailable. Please try again shortly.';
+          this.logger.error(
+            formatDatabaseDiagnostic(
+              diagnostic,
+              {},
+              process.env.NODE_ENV ?? 'unknown',
+            ),
+          );
+        }
       } else if (isDatabaseInfrastructureError(exception)) {
         const diagnostic = classifyDatabaseError(exception);
         status = HttpStatus.SERVICE_UNAVAILABLE;

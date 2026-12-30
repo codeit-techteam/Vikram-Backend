@@ -1813,6 +1813,7 @@ model Hub {
   assignedAdmins    AdminUser[]         @relation("AdminUserAssignedHub")
   deliverySlots     DeliverySlot[]
   pushCampaignAudiences PushCampaignAudience[]
+  provisionOperations HubProvisionOperation[]
 
   @@index([isActive, status])
   @@index([pincode])
@@ -1820,6 +1821,32 @@ model Hub {
   @@index([deletedAt])
   @@index([hubType])
   @@map("hubs")
+}
+
+enum HubProvisionStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+model HubProvisionOperation {
+  id              String              @id @default(uuid()) @db.Uuid
+  idempotencyKey  String              @unique @map("idempotency_key") @db.VarChar(120)
+  adminUserId     String?             @map("admin_user_id") @db.Uuid
+  hubId           String?             @map("hub_id") @db.Uuid
+  hubCode         String?             @map("hub_code") @db.VarChar(40)
+  status          HubProvisionStatus  @default(PENDING)
+  failureReason   String?             @map("failure_reason") @db.VarChar(500)
+  resultJson      Json?               @map("result_json")
+  createdAt       DateTime            @default(now()) @map("created_at")
+  updatedAt       DateTime            @updatedAt @map("updated_at")
+
+  hub Hub? @relation(fields: [hubId], references: [id], onDelete: SetNull)
+
+  @@index([status, updatedAt])
+  @@index([hubCode])
+  @@map("hub_provision_operations")
 }
 
 model HubInventory {

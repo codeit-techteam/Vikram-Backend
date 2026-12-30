@@ -330,6 +330,14 @@ export class UpdateAdminHubDto {
 }
 
 export class ProvisionHubManagerDto {
+  @ApiPropertyOptional({
+    description:
+      'Existing hub manager UUID to reuse instead of creating a new account',
+  })
+  @IsOptional()
+  @IsUUID()
+  existingManagerId?: string;
+
   @ApiProperty({ example: 'Rahul Sharma' })
   @IsString()
   @MinLength(2)
@@ -442,6 +450,12 @@ export class ProvisionHubDriverDto {
   @IsString()
   @MaxLength(30)
   vehicleNumber?: string;
+
+  @ApiPropertyOptional({ example: 'HR-0619850034761' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(50)
+  licenseNumber?: string;
 }
 
 export class UpdateHubCoverageDto {
@@ -565,6 +579,15 @@ export class ProvisionHubCoverageDto {
 }
 
 export class ProvisionHubDto {
+  @ApiPropertyOptional({
+    description:
+      'Client-generated idempotency key. Duplicate submissions with the same key return the original result.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  idempotencyKey?: string;
+
   @ApiProperty({ example: 'Kalyani Hub' })
   @IsString()
   @MinLength(2)

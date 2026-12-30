@@ -2,16 +2,20 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
 import * as bcrypt from 'bcrypt';
 import {
   EntityStatus,
+  HubProvisionStatus,
   HubRole,
   OrderStatus,
   Prisma,
   VehicleType,
 } from '../../../generated/prisma/client';
+import { normalizeVehicleRegistration } from '../../modules/vehicles/vehicle-compliance.util';
 import { PrismaService } from '../../common/database/prisma.service';
 import { HubDashboardService } from '../../hub/dashboard/hub-dashboard.service';
 import { HubInventoryRepository } from '../../hub/repositories/hub-inventory.repository';
@@ -59,8 +63,31 @@ const PENDING_STATUSES: OrderStatus[] = [
   OrderStatus.DISPATCHED,
 ];
 
+type ProvisionHubResult = {
+  hub: ReturnType<AdminHubsService['mapHub']>;
+  manager: {
+    id: string;
+    fullName: string;
+    employeeId: string;
+    email: string | null;
+    phone: string | null;
+    role: string;
+    temporaryPassword: string;
+  };
+  credentials: { username: string; password: string };
+  inventoryCount: number;
+  driverCount: number;
+  vehicleCount: number;
+  operationId: string;
+  idempotencyKey: string;
+  provisioningStatus: HubProvisionStatus;
+  replayed: boolean;
+};
+
 @Injectable()
 export class AdminHubsService {
+  private readonly logger = new Logger(AdminHubsService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly auditService: AuditService,
@@ -304,11 +331,157 @@ export class AdminHubsService {
     code: 'Main Warehouse Gurugram',
   } as const;
 
-  async provision(dto: ProvisionHubDto, adminId: string, adminEmail: string) {
+  async provision(
+    dto: ProvisionHubDto,
+    adminId: string,
+    adminEmail: string,
+    options?: { idempotencyKey?: string; requestId?: string },
+  ): Promise<ProvisionHubResult> {
+    const started = Date.now();
+    const requestId = options?.requestId?.trim() || randomUUID().slice(0, 12);
+    const idempotencyKey = (
+      options?.idempotencyKey?.trim() ||
+      dto.idempotencyKey?.trim() ||
+      randomUUID()
+    ).slice(0, 120);
+
+    const replay = await this.replayProvisionIfPresent(idempotencyKey);
+    if (replay) {
+      this.logger.log(
+        `hub.provision replay requestId=${requestId} operationId=${replay.operationId} adminId=${adminId} durationMs=${Date.now() - started}`,
+      );
+      return replay;
+    }
+
     const code = (
       dto.code?.trim() ||
       (await this.generateHubCode(dto.city, dto.state, dto.name))
     ).toUpperCase();
+
+    const existingOperation =
+      await this.prisma.hubProvisionOperation.findUnique({
+        where: { idempotencyKey },
+      });
+    const operation = existingOperation
+      ? await this.prisma.hubProvisionOperation.update({
+          where: { id: existingOperation.id },
+          data: {
+            adminUserId: adminId,
+            hubCode: code,
+            status: HubProvisionStatus.PROCESSING,
+            failureReason: null,
+          },
+        })
+      : await this.prisma.hubProvisionOperation.create({
+          data: {
+            idempotencyKey,
+            adminUserId: adminId,
+            hubCode: code,
+            status: HubProvisionStatus.PROCESSING,
+          },
+        });
+
+    try {
+      const result = await this.executeProvision(dto, adminId, adminEmail, {
+        code,
+        requestId,
+        operationId: operation.id,
+      });
+
+      const safeResult = this.toSafeProvisionResult(result);
+      await this.prisma.hubProvisionOperation.update({
+        where: { id: operation.id },
+        data: {
+          status: HubProvisionStatus.COMPLETED,
+          hubId: result.hub.id,
+          hubCode: result.hub.code,
+          resultJson: safeResult,
+          failureReason: null,
+        },
+      });
+
+      this.logger.log(
+        `hub.provision completed requestId=${requestId} operationId=${operation.id} hubId=${result.hub.id} adminId=${adminId} durationMs=${Date.now() - started}`,
+      );
+
+      return {
+        ...result,
+        operationId: operation.id,
+        idempotencyKey,
+        provisioningStatus: HubProvisionStatus.COMPLETED,
+        replayed: false,
+      };
+    } catch (error) {
+      const recovered = await this.recoverCompletedProvision(
+        code,
+        operation.id,
+      );
+      if (recovered) {
+        this.logger.warn(
+          `hub.provision recovered requestId=${requestId} operationId=${operation.id} hubId=${recovered.hub.id} adminId=${adminId} durationMs=${Date.now() - started}`,
+        );
+        return recovered;
+      }
+
+      const failureReason = this.safeProvisionFailureReason(error);
+      await this.prisma.hubProvisionOperation.update({
+        where: { id: operation.id },
+        data: {
+          status: HubProvisionStatus.FAILED,
+          failureReason,
+        },
+      });
+      this.logger.warn(
+        `hub.provision failed requestId=${requestId} operationId=${operation.id} adminId=${adminId} durationMs=${Date.now() - started} reason=${failureReason}`,
+      );
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        throw new ConflictException(
+          'A hub, manager, vehicle, or driver in this request already exists',
+        );
+      }
+      throw error;
+    }
+  }
+
+  async getProvisionStatus(operationId: string) {
+    if (
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+        operationId,
+      )
+    ) {
+      throw new BadRequestException('Invalid provision operation id');
+    }
+    const operation = await this.prisma.hubProvisionOperation.findUnique({
+      where: { id: operationId },
+    });
+    if (!operation) {
+      throw new NotFoundException('Hub provision operation not found');
+    }
+
+    return {
+      operationId: operation.id,
+      idempotencyKey: operation.idempotencyKey,
+      status: operation.status,
+      hubId: operation.hubId,
+      hubCode: operation.hubCode,
+      failureReason: operation.failureReason,
+      result: operation.resultJson,
+      createdAt: operation.createdAt,
+      updatedAt: operation.updatedAt,
+    };
+  }
+
+  private async executeProvision(
+    dto: ProvisionHubDto,
+    adminId: string,
+    adminEmail: string,
+    ctx: { code: string; requestId: string; operationId: string },
+  ) {
+    const { code, requestId, operationId } = ctx;
+    this.assertProvisionInput(dto);
 
     const existing = await this.prisma.hub.findFirst({
       where: { code, deletedAt: null },
@@ -317,42 +490,37 @@ export class AdminHubsService {
       throw new ConflictException(`Hub code "${code}" already exists`);
     }
 
-    const employeeId = await this.resolveUniqueEmployeeId(
-      dto.manager.employeeId?.trim() ||
-        this.usernameFromFullName(dto.manager.fullName),
-      code,
+    const inventoryProductIds = Array.from(
+      new Set(
+        (dto.inventory ?? [])
+          .map((item) => item.productId)
+          .filter((id): id is string => !!id),
+      ),
     );
-
-    const managerEmail = await this.resolveUniqueManagerEmail(
-      dto.manager.email.toLowerCase(),
-      code,
-    );
-
-    if (dto.inventory?.length) {
-      const productIds = dto.inventory
-        .map((i) => i.productId)
-        .filter((id): id is string => !!id);
-      if (productIds.length) {
-        const products = await this.prisma.product.findMany({
-          where: { id: { in: productIds }, deletedAt: null },
-          select: { id: true },
-        });
-        if (products.length !== productIds.length) {
-          throw new BadRequestException(
-            'One or more inventory products were not found',
-          );
-        }
+    if (inventoryProductIds.length) {
+      const products = await this.prisma.product.findMany({
+        where: { id: { in: inventoryProductIds }, deletedAt: null },
+        select: { id: true },
+      });
+      if (products.length !== inventoryProductIds.length) {
+        throw new BadRequestException(
+          'One or more inventory products were not found',
+        );
       }
     }
 
+    const stageStarted = Date.now();
     const resolvedInventory = await this.resolveProvisionInventory(
       dto.inventory ?? [],
     );
+    this.logger.log(
+      `hub.provision inventory requestId=${requestId} operationId=${operationId} count=${resolvedInventory.length} durationMs=${Date.now() - stageStarted}`,
+    );
 
-    const plainPassword =
-      dto.manager.password?.trim() ||
-      this.generateTempPassword(dto.manager.fullName);
-    const passwordHash = await bcrypt.hash(plainPassword, 10);
+    const managerPlan = await this.resolveProvisionManager(dto, code);
+    const vehiclePlans = this.collectProvisionVehicles(dto);
+    await this.assertVehiclesAvailable(vehiclePlans.map((v) => v.registration));
+    await this.assertDriversAvailable(dto.drivers ?? []);
 
     const coveragePincodes = Array.from(
       new Set([
@@ -366,54 +534,75 @@ export class AdminHubsService {
     const warehouseCode =
       dto.warehouseCode?.trim() || AdminHubsService.MAIN_WAREHOUSE.code;
 
-    const result = await this.prisma.$transaction(async (tx) => {
-      const hub = await tx.hub.create({
-        data: {
-          code,
-          name: dto.name.trim(),
-          addressLine1: dto.address.trim(),
-          addressLine2: dto.addressLine2?.trim(),
-          city: dto.city.trim(),
-          state: dto.state.trim(),
-          pincode: dto.pincode.trim(),
-          latitude: dto.latitude,
-          longitude: dto.longitude,
-          phone: dto.phone?.trim() || dto.manager.phone?.trim(),
-          email: dto.email?.trim().toLowerCase() || managerEmail,
-          capacity: dto.capacity,
-          workingHours: dto.workingHours?.trim(),
-          hubType: dto.hubType?.trim(),
-          warehouseId,
-          warehouseCode,
-          serviceRadiusKm: dto.coverage?.serviceRadiusKm ?? 15,
-          coveragePincodes,
-          coveragePolygon:
-            dto.coverage?.polygon != null
-              ? (dto.coverage.polygon as Prisma.InputJsonValue)
-              : undefined,
-          createdByAdminId: adminId,
-          status: dto.status ?? EntityStatus.ACTIVE,
-          isActive: dto.isActive ?? true,
-        },
-      });
+    const txStarted = Date.now();
+    const result = await this.prisma.$transaction(
+      async (tx) => {
+        const hubStarted = Date.now();
+        const hub = await tx.hub.create({
+          data: {
+            code,
+            name: dto.name.trim(),
+            addressLine1: dto.address.trim(),
+            addressLine2: dto.addressLine2?.trim(),
+            city: dto.city.trim(),
+            state: dto.state.trim(),
+            pincode: dto.pincode.trim(),
+            latitude: dto.latitude,
+            longitude: dto.longitude,
+            phone: dto.phone?.trim() || dto.manager.phone?.trim(),
+            email:
+              dto.email?.trim().toLowerCase() || managerPlan.email || undefined,
+            capacity: dto.capacity,
+            workingHours: dto.workingHours?.trim(),
+            hubType: dto.hubType?.trim(),
+            warehouseId,
+            warehouseCode,
+            serviceRadiusKm: dto.coverage?.serviceRadiusKm ?? 15,
+            coveragePincodes,
+            coveragePolygon:
+              dto.coverage?.polygon != null
+                ? (dto.coverage.polygon as Prisma.InputJsonValue)
+                : undefined,
+            createdByAdminId: adminId,
+            status: dto.status ?? EntityStatus.ACTIVE,
+            isActive: dto.isActive ?? true,
+          },
+        });
+        this.logger.log(
+          `hub.provision hub-record requestId=${requestId} operationId=${operationId} durationMs=${Date.now() - hubStarted}`,
+        );
 
-      const manager = await tx.hubUser.create({
-        data: {
-          employeeId,
-          email: managerEmail,
-          phone: dto.manager.phone?.trim(),
-          passwordHash,
-          fullName: dto.manager.fullName.trim(),
-          role: HubRole.HUB_MANAGER,
-          hubId: hub.id,
-          isActive: true,
-        },
-      });
+        const managerStarted = Date.now();
+        const manager = managerPlan.existing
+          ? await tx.hubUser.update({
+              where: { id: managerPlan.existing.id },
+              data: {
+                hubId: hub.id,
+                isActive: true,
+                deletedAt: null,
+                role: HubRole.HUB_MANAGER,
+              },
+            })
+          : await tx.hubUser.create({
+              data: {
+                employeeId: managerPlan.employeeId,
+                email: managerPlan.email,
+                phone: dto.manager.phone?.trim(),
+                passwordHash: managerPlan.passwordHash,
+                fullName: dto.manager.fullName.trim(),
+                role: HubRole.HUB_MANAGER,
+                hubId: hub.id,
+                isActive: true,
+              },
+            });
+        this.logger.log(
+          `hub.provision manager requestId=${requestId} operationId=${operationId} reused=${Boolean(managerPlan.existing)} durationMs=${Date.now() - managerStarted}`,
+        );
 
-      if (resolvedInventory.length) {
-        for (const item of resolvedInventory) {
-          await tx.hubInventory.create({
-            data: {
+        const inventoryStarted = Date.now();
+        if (resolvedInventory.length) {
+          await tx.hubInventory.createMany({
+            data: resolvedInventory.map((item) => ({
               hubId: hub.id,
               productId: item.productId,
               variantId: item.variantId,
@@ -422,65 +611,77 @@ export class AdminHubsService {
               lowStockThreshold: item.lowStockThreshold ?? 10,
               minimumStock: item.minimumStock ?? 0,
               maximumStock: item.maximumStock,
-            },
+            })),
           });
         }
-      }
+        this.logger.log(
+          `hub.provision inventory-map requestId=${requestId} operationId=${operationId} count=${resolvedInventory.length} durationMs=${Date.now() - inventoryStarted}`,
+        );
 
-      const vehicleByReg = new Map<string, string>();
-
-      if (dto.vehicles?.length) {
-        for (const vehicle of dto.vehicles) {
-          const type = this.parseVehicleType(vehicle.vehicleType);
+        const fleetStarted = Date.now();
+        const vehicleByCompact = new Map<string, string>();
+        for (const vehicle of vehiclePlans) {
           const created = await tx.vehicle.create({
             data: {
               hubId: hub.id,
-              registration: vehicle.registration.trim().toUpperCase(),
-              capacity: vehicle.capacity ?? 0,
-              vehicleType: type,
+              registration: vehicle.registration,
+              capacity: vehicle.capacity,
+              vehicleType: vehicle.vehicleType,
             },
           });
-          vehicleByReg.set(created.registration, created.id);
+          vehicleByCompact.set(
+            this.compactRegistration(created.registration),
+            created.id,
+          );
         }
-      }
 
-      let driverCount = 0;
-      if (dto.drivers?.length) {
-        for (const driver of dto.drivers) {
-          let vehicleId: string | undefined;
-          const reg = driver.vehicleNumber?.trim().toUpperCase();
-          if (reg) {
-            vehicleId = vehicleByReg.get(reg);
-            if (!vehicleId) {
-              const type = this.parseVehicleType(driver.vehicleType);
-              const created = await tx.vehicle.create({
-                data: {
-                  hubId: hub.id,
-                  registration: reg,
-                  capacity: 0,
-                  vehicleType: type,
-                },
-              });
-              vehicleId = created.id;
-              vehicleByReg.set(reg, created.id);
+        let driverCount = 0;
+        const seenDriverPhones = new Set<string>();
+        const assignedVehicleIds = new Set<string>();
+        if (dto.drivers?.length) {
+          for (const driver of dto.drivers) {
+            const phone = driver.phone.replace(/\D/g, '').slice(-10);
+            if (!phone || seenDriverPhones.has(phone)) continue;
+            seenDriverPhones.add(phone);
+
+            const compact = driver.vehicleNumber
+              ? this.compactRegistration(driver.vehicleNumber)
+              : '';
+            let vehicleId = compact ? vehicleByCompact.get(compact) : undefined;
+            if (vehicleId && assignedVehicleIds.has(vehicleId)) {
+              vehicleId = undefined;
             }
+            if (vehicleId) assignedVehicleIds.add(vehicleId);
+
+            await tx.driver.create({
+              data: {
+                hubId: hub.id,
+                name: driver.name.trim(),
+                phone,
+                licenseNumber: driver.licenseNumber?.trim() || undefined,
+                vehicleId,
+                availability: 'AVAILABLE',
+              },
+            });
+            driverCount += 1;
           }
-
-          await tx.driver.create({
-            data: {
-              hubId: hub.id,
-              name: driver.name.trim(),
-              phone: driver.phone.trim(),
-              vehicleId,
-              availability: 'AVAILABLE',
-            },
-          });
-          driverCount += 1;
         }
-      }
+        this.logger.log(
+          `hub.provision fleet requestId=${requestId} operationId=${operationId} vehicles=${vehicleByCompact.size} drivers=${driverCount} durationMs=${Date.now() - fleetStarted}`,
+        );
 
-      return { hub, manager, driverCount, vehicleCount: vehicleByReg.size };
-    });
+        return {
+          hub,
+          manager,
+          driverCount,
+          vehicleCount: vehicleByCompact.size,
+        };
+      },
+      { maxWait: 5000, timeout: 15000 },
+    );
+    this.logger.log(
+      `hub.provision transaction requestId=${requestId} operationId=${operationId} durationMs=${Date.now() - txStarted}`,
+    );
 
     await this.auditService.log({
       adminUserId: adminId,
@@ -491,10 +692,11 @@ export class AdminHubsService {
       newValue: {
         code,
         name: dto.name,
-        managerEmployeeId: employeeId,
+        managerEmployeeId: result.manager.employeeId,
         inventoryCount: resolvedInventory.length,
         provisioned: true,
         warehouseId,
+        operationId,
       },
     });
 
@@ -507,11 +709,11 @@ export class AdminHubsService {
         email: result.manager.email,
         phone: result.manager.phone,
         role: result.manager.role,
-        temporaryPassword: plainPassword,
+        temporaryPassword: managerPlan.plainPassword,
       },
       credentials: {
-        username: employeeId,
-        password: plainPassword,
+        username: result.manager.employeeId,
+        password: managerPlan.plainPassword,
       },
       inventoryCount: resolvedInventory.length,
       driverCount: result.driverCount,
@@ -760,6 +962,352 @@ export class AdminHubsService {
       radius: Number(updated.serviceRadiusKm),
       polygon: updated.coveragePolygon,
       coverageArea: updated.coveragePincodes,
+    };
+  }
+
+  private compactRegistration(value: string): string {
+    return value
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '');
+  }
+
+  private assertProvisionInput(dto: ProvisionHubDto) {
+    if (!isValidCoordinates(dto.latitude, dto.longitude)) {
+      throw new BadRequestException('Hub coordinates are invalid');
+    }
+    const radius = dto.coverage?.serviceRadiusKm ?? 15;
+    if (!isValidServiceRadiusKm(radius) || radius > 100) {
+      throw new BadRequestException(
+        'Service radius must be greater than 0 and at most 100 km',
+      );
+    }
+    if (!dto.warehouseId?.trim() && !AdminHubsService.MAIN_WAREHOUSE.id) {
+      throw new BadRequestException('Parent warehouse is required');
+    }
+  }
+
+  private collectProvisionVehicles(dto: ProvisionHubDto) {
+    const plans: Array<{
+      registration: string;
+      compact: string;
+      vehicleType: VehicleType;
+      capacity: number;
+    }> = [];
+    const seen = new Set<string>();
+
+    const add = (
+      registration: string | undefined,
+      vehicleType: string | undefined,
+      capacity: number,
+    ) => {
+      if (!registration?.trim()) return;
+      const compact = this.compactRegistration(registration);
+      if (compact.length < 5) {
+        throw new BadRequestException(
+          `Vehicle registration "${registration}" is invalid`,
+        );
+      }
+      if (seen.has(compact)) return;
+      seen.add(compact);
+      plans.push({
+        registration: normalizeVehicleRegistration(registration),
+        compact,
+        vehicleType: this.parseVehicleType(vehicleType),
+        capacity,
+      });
+    };
+
+    for (const vehicle of dto.vehicles ?? []) {
+      add(vehicle.registration, vehicle.vehicleType, vehicle.capacity ?? 0);
+    }
+    for (const driver of dto.drivers ?? []) {
+      add(driver.vehicleNumber, driver.vehicleType, 0);
+    }
+    return plans;
+  }
+
+  private async assertVehiclesAvailable(registrations: string[]) {
+    if (!registrations.length) return;
+    const compactWanted = new Set(
+      registrations.map((registration) =>
+        this.compactRegistration(registration),
+      ),
+    );
+    const existing = await this.prisma.vehicle.findMany({
+      where: { deletedAt: null },
+      select: { registration: true, hubId: true },
+    });
+    const conflict = existing.find((vehicle) =>
+      compactWanted.has(this.compactRegistration(vehicle.registration)),
+    );
+    if (conflict) {
+      throw new ConflictException(
+        `Vehicle ${conflict.registration} is already registered to another hub. Use a unique registration.`,
+      );
+    }
+  }
+
+  private async assertDriversAvailable(
+    drivers: Array<{ phone: string; name: string }>,
+  ) {
+    const phones = Array.from(
+      new Set(
+        drivers
+          .map((driver) => driver.phone.replace(/\D/g, '').slice(-10))
+          .filter(Boolean),
+      ),
+    );
+    if (!phones.length) return;
+    const existing = await this.prisma.driver.findFirst({
+      where: {
+        deletedAt: null,
+        isActive: true,
+        phone: { in: phones },
+      },
+      select: { phone: true, name: true, hubId: true },
+    });
+    if (existing) {
+      throw new ConflictException(
+        `Driver ${existing.name} (${existing.phone}) is already assigned to another hub.`,
+      );
+    }
+  }
+
+  private async resolveProvisionManager(dto: ProvisionHubDto, hubCode: string) {
+    if (dto.manager.existingManagerId) {
+      const existing = await this.prisma.hubUser.findFirst({
+        where: {
+          id: dto.manager.existingManagerId,
+          deletedAt: null,
+          role: HubRole.HUB_MANAGER,
+        },
+      });
+      if (!existing) {
+        throw new NotFoundException('Existing hub manager was not found');
+      }
+      const assignedHub = await this.prisma.hub.findFirst({
+        where: { id: existing.hubId, deletedAt: null, isActive: true },
+        select: { id: true, name: true, code: true },
+      });
+      if (assignedHub) {
+        throw new ConflictException(
+          `Hub manager ${existing.fullName} is already assigned to ${assignedHub.name} (${assignedHub.code}). Transfer the manager before assigning them to a new hub.`,
+        );
+      }
+      return {
+        existing,
+        employeeId: existing.employeeId,
+        email: existing.email,
+        passwordHash: null as string | null,
+        plainPassword: '',
+      };
+    }
+
+    const employeeId = (
+      dto.manager.employeeId?.trim() ||
+      this.usernameFromFullName(dto.manager.fullName)
+    )
+      .toLowerCase()
+      .replace(/\s+/g, '.');
+    const email = dto.manager.email.toLowerCase();
+
+    const duplicate = await this.prisma.hubUser.findFirst({
+      where: {
+        deletedAt: null,
+        OR: [{ employeeId }, { email }],
+      },
+      select: { employeeId: true, email: true, fullName: true },
+    });
+    if (duplicate) {
+      throw new ConflictException(
+        `Hub manager ${duplicate.fullName} already exists. Select the existing manager or use a unique username and email.`,
+      );
+    }
+
+    const plainPassword =
+      dto.manager.password?.trim() ||
+      this.generateTempPassword(dto.manager.fullName);
+    const passwordHash = await bcrypt.hash(plainPassword, 10);
+    return {
+      existing: null,
+      employeeId: employeeId || `hub.manager.${hubCode.toLowerCase()}`,
+      email,
+      passwordHash,
+      plainPassword,
+    };
+  }
+
+  private toSafeProvisionResult(result: {
+    hub: { id: string; code: string; name: string };
+    manager: {
+      id: string;
+      fullName: string;
+      employeeId: string;
+      email: string | null;
+      phone: string | null;
+      role: string;
+    };
+    credentials: { username: string };
+    inventoryCount: number;
+    driverCount: number;
+    vehicleCount: number;
+  }) {
+    return {
+      hub: result.hub,
+      manager: {
+        id: result.manager.id,
+        fullName: result.manager.fullName,
+        employeeId: result.manager.employeeId,
+        email: result.manager.email,
+        phone: result.manager.phone,
+        role: result.manager.role,
+      },
+      credentials: { username: result.credentials.username },
+      inventoryCount: result.inventoryCount,
+      driverCount: result.driverCount,
+      vehicleCount: result.vehicleCount,
+    };
+  }
+
+  private safeProvisionFailureReason(error: unknown): string {
+    if (
+      error instanceof ConflictException ||
+      error instanceof BadRequestException ||
+      error instanceof NotFoundException
+    ) {
+      const response = error.getResponse();
+      if (typeof response === 'string') return response.slice(0, 500);
+      if (response && typeof response === 'object' && 'message' in response) {
+        const message = (response as { message?: string | string[] }).message;
+        return (
+          Array.isArray(message) ? message.join('. ') : String(message)
+        ).slice(0, 500);
+      }
+    }
+    if (
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === 'P2002'
+    ) {
+      return 'A hub, manager, vehicle, or driver in this request already exists';
+    }
+    return 'Hub provisioning failed';
+  }
+
+  private async replayProvisionIfPresent(
+    idempotencyKey: string,
+  ): Promise<ProvisionHubResult | null> {
+    const operation = await this.prisma.hubProvisionOperation.findUnique({
+      where: { idempotencyKey },
+    });
+    if (!operation) return null;
+
+    if (
+      operation.status === HubProvisionStatus.COMPLETED &&
+      operation.resultJson
+    ) {
+      const stored = operation.resultJson as Record<string, unknown>;
+      return {
+        ...(stored as unknown as ProvisionHubResult),
+        operationId: operation.id,
+        idempotencyKey,
+        provisioningStatus: operation.status,
+        replayed: true,
+        credentials: {
+          username:
+            (stored.credentials as { username?: string } | undefined)
+              ?.username ?? '',
+          password: '',
+        },
+        manager: {
+          ...((stored.manager as ProvisionHubResult['manager']) ?? {
+            id: '',
+            fullName: '',
+            employeeId: '',
+            email: null,
+            phone: null,
+            role: 'HUB_MANAGER',
+            temporaryPassword: '',
+          }),
+          temporaryPassword: '',
+        },
+      };
+    }
+
+    if (operation.status === HubProvisionStatus.PROCESSING) {
+      const ageMs = Date.now() - operation.updatedAt.getTime();
+      if (ageMs < 120000) {
+        throw new ConflictException(
+          'Hub creation is already in progress. Please wait and check status.',
+        );
+      }
+      const recovered = await this.recoverCompletedProvision(
+        operation.hubCode,
+        operation.id,
+      );
+      if (recovered) return recovered;
+    }
+
+    return null;
+  }
+
+  private async recoverCompletedProvision(
+    hubCode: string | null,
+    operationId: string,
+  ): Promise<ProvisionHubResult | null> {
+    if (!hubCode) return null;
+    const hub = await this.prisma.hub.findFirst({
+      where: { code: hubCode, deletedAt: null },
+      include: {
+        users: {
+          where: {
+            deletedAt: null,
+            role: HubRole.HUB_MANAGER,
+            isActive: true,
+          },
+          take: 1,
+        },
+        _count: { select: { inventory: true, drivers: true, vehicles: true } },
+      },
+    });
+    if (!hub) return null;
+    const manager = hub.users[0];
+    if (!manager) return null;
+
+    const safeResult = {
+      hub: this.mapHub(hub),
+      manager: {
+        id: manager.id,
+        fullName: manager.fullName,
+        employeeId: manager.employeeId,
+        email: manager.email,
+        phone: manager.phone,
+        role: manager.role,
+      },
+      credentials: { username: manager.employeeId },
+      inventoryCount: hub._count.inventory,
+      driverCount: hub._count.drivers,
+      vehicleCount: hub._count.vehicles,
+    };
+
+    await this.prisma.hubProvisionOperation.update({
+      where: { id: operationId },
+      data: {
+        status: HubProvisionStatus.COMPLETED,
+        hubId: hub.id,
+        resultJson: safeResult,
+        failureReason: null,
+      },
+    });
+
+    return {
+      ...safeResult,
+      manager: { ...safeResult.manager, temporaryPassword: '' },
+      credentials: { username: manager.employeeId, password: '' },
+      operationId,
+      idempotencyKey: '',
+      provisioningStatus: HubProvisionStatus.COMPLETED,
+      replayed: true,
     };
   }
 
